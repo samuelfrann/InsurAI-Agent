@@ -71,7 +71,9 @@ if (_DIST / "assets").is_dir():
 
 def _spa():
     dist_index = _DIST / "index.html"
-    return FileResponse(str(dist_index)) if dist_index.exists() else FileResponse("index.html")
+    if dist_index.exists():
+        return FileResponse(str(dist_index))
+    return {"status": "online", "message": "InsurAI Copilot API is running. Frontend is hosted on Cloudflare."}
 
 for _path in ["/", "/login", "/chat", "/dashboard", "/analytics"]:
     app.add_api_route(_path, _spa, methods=["GET"])

@@ -27,6 +27,17 @@ const STEPS = [
   ["Staff decide", "Flagged claims go to a reviewer. The model never decides alone."],
 ];
 
+// Sends the demo credentials to /login as JSON or as form-encoded data.
+function postLogin(asForm, signal) {
+  const payload = { username: DEMO_USER, password: DEMO_PASS };
+  return fetch(`${API_URL}${LOGIN_PATH}`, {
+    method: "POST",
+    headers: { "Content-Type": asForm ? "application/x-www-form-urlencoded" : "application/json" },
+    body: asForm ? new URLSearchParams(payload) : JSON.stringify(payload),
+    signal,
+  });
+}
+
 function Pipeline() {
   const [active, setActive] = useState(0);
   const [hover, setHover] = useState(false);
@@ -93,25 +104,34 @@ export default function DemoPage() {
   }, [status]);
 
   async function enterDemo() {
+    // Vite inlines VITE_* at build time. If these are missing, the build never received them.
+    if (!API_URL || !DEMO_USER || !DEMO_PASS) {
+      setStatus("error");
+      setError("Demo is not configured in this build (missing VITE_API_URL, VITE_DEMO_USER or VITE_DEMO_PASS).");
+      return;
+    }
+
     setStatus("loading"); setError("");
     sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem("insurai_user");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 90000);
     try {
-      const res = await fetch(`${API_URL}${LOGIN_PATH}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: DEMO_USER, password: DEMO_PASS }),
-        signal: controller.signal,
-      });
+      // Try JSON first. If the backend rejects the body shape (422), retry form-encoded.
+      let res = await postLogin(false, controller.signal);
+      if (res.status === 422) res = await postLogin(true, controller.signal);
+
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        const detail = Array.isArray(body.detail) ? body.detail.map((d) => d.msg).join(", ") : body.detail;
+        const detail = Array.isArray(body.detail)
+          ? body.detail.map((d) => `${(d.loc || []).slice(-1)[0] || "field"}: ${d.msg}`).join(", ")
+          : body.detail;
         throw new Error(detail || `The server returned an error (${res.status}). Try again in a moment.`);
       }
       const data = await res.json();
-      sessionStorage.setItem(TOKEN_KEY, data.access_token);
-      sessionStorage.setItem("insurai_user", data.username);
+      if (!data.access_token) throw new Error("Login succeeded but no token was returned.");
+      sessionStorage.setItem(TOKEN_KEY, data.access_token); // store BEFORE redirect
+      sessionStorage.setItem("insurai_user", data.username || DEMO_USER);
       navigate(APP_ROUTE, { replace: true });
     } catch (e) {
       setStatus("error");
