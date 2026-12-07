@@ -1,176 +1,144 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { getToken } from '../lib/api'
+import InsurAILogo from '../components/InsurAILogo'
 
 const BASE = import.meta.env.VITE_API_URL || ''
+const DEMO_USER = import.meta.env.VITE_DEMO_USER
+const DEMO_PASS = import.meta.env.VITE_DEMO_PASS
+
+function tokenValid(token) {
+  try {
+    const p = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
+    return !p.exp || p.exp * 1000 > Date.now()
+  } catch { return false }
+}
 
 export default function Login() {
   const navigate = useNavigate()
+  const location = useLocation()
+  // Where to go after signing in (set by the landing page); default: the agent
+  const next = location.state?.next || { path: '/chat' }
 
-  // Already logged in
-  if (getToken()) {
-    navigate('/chat', { replace: true })
-    return null
-  }
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [showPass, setShowPass] = useState(false)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(null) // null | 'form' | 'demo'
 
-  const [username, setUsername]     = useState('')
-  const [password, setPassword]     = useState('')
-  const [showPass, setShowPass]     = useState(false)
-  const [error, setError]           = useState('')
-  const [loading, setLoading]       = useState(false)
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === 'dark')
+  }, [])
 
-  async function handleSubmit(e) {
-    e.preventDefault()
+  const existing = getToken()
+  if (existing && tokenValid(existing)) return <Navigate to={next.path} state={next.state} replace />
+
+  async function signIn(user, pass, kind) {
     setError('')
-    setLoading(true)
+    setLoading(kind)
     try {
       const res = await fetch(BASE + '/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({ username: user.trim(), password: pass }),
       })
-      const data = await res.json()
-      if (!res.ok) {
-        setError(data.detail || 'Incorrect username or password.')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.access_token) {
+        setError(typeof data.detail === 'string' ? data.detail : 'Incorrect username or password.')
         return
       }
       sessionStorage.setItem('insurai_token', data.access_token)
-      sessionStorage.setItem('insurai_user', data.username)
-      navigate('/chat', { replace: true })
+      sessionStorage.setItem('insurai_user', data.username || user.trim())
+      navigate(next.path, { replace: true, state: next.state })
     } catch {
       setError('Server unreachable. Make sure the API is running.')
     } finally {
-      setLoading(false)
+      setLoading(null)
     }
   }
 
+  const field = {
+    width: '100%', height: 44, padding: '0 12px', borderRadius: 4, font: 'inherit', fontSize: 15,
+    background: 'var(--surface)', border: '1px solid var(--line-strong)', color: 'var(--ink)', outline: 'none',
+  }
+
   return (
-    <div
-      className="min-h-screen flex items-center justify-center relative overflow-hidden anim-fade-up"
-      style={{ background: 'var(--cream)' }}
-    >
-      {/* decorative ring */}
-      <div
-        className="pointer-events-none fixed"
-        style={{
-          top: -100, right: -100,
-          width: 400, height: 400,
-          border: '1px solid rgba(201,168,76,0.12)',
-          borderRadius: '50%',
-        }}
-      />
-
-      <div className="relative z-10 w-full max-w-sm px-6">
-        {/* Logo */}
-        <div className="flex flex-col items-center mb-8">
-          <div
-            className="w-12 h-12 rounded-xl flex items-center justify-center mb-3"
-            style={{ background: 'var(--navy)', border: '0.5px solid var(--gold-border)' }}
-          >
-            <svg viewBox="0 0 24 24" width="26" height="26" fill="none">
-              <path d="M12 2L4 5.5V11c0 5 3.5 9.5 8 11 4.5-1.5 8-6 8-11V5.5L12 2z" fill="#c9a84c"/>
-              <text x="12" y="15.5" textAnchor="middle" fontSize="7" fontWeight="700" fontFamily="sans-serif" fill="#0a1628">AI</text>
-            </svg>
-          </div>
-          <h1 className="font-serif text-2xl" style={{ color: 'var(--text-dark)' }}>InsurAI</h1>
-          <p className="text-sm mt-1" style={{ color: 'var(--text-light)' }}>Staff Copilot · Sign in to continue</p>
+    <div className="min-h-screen flex flex-col" style={{ background: 'var(--paper)', color: 'var(--ink)' }}>
+      <header style={{ borderBottom: '1px solid var(--line)', background: 'var(--surface)' }}>
+        <div className="mx-auto max-w-[1200px] px-4 md:px-8 flex items-center justify-between gap-4" style={{ minHeight: 64 }}>
+          <Link to="/demo" className="flex items-center gap-2.5" style={{ color: 'var(--ink)', textDecoration: 'none' }}>
+            <InsurAILogo size={32} />
+            <span className="serif" style={{ fontSize: 24, fontWeight: 600, letterSpacing: '-0.01em' }}>InsurAI</span>
+            <span className="hidden sm:inline" style={{ fontSize: 12, color: 'var(--muted)' }}>Claims intelligence</span>
+          </Link>
+          <Link to="/demo" style={{ color: 'var(--ink-2)' }}>Back to home</Link>
         </div>
+      </header>
 
-        {/* Card */}
-        <div
-          className="rounded-2xl p-8"
-          style={{
-            background: 'var(--white)',
-            border: '0.5px solid var(--cream-dark)',
-            boxShadow: '0 20px 60px rgba(10,22,40,0.08)',
-          }}
-        >
-          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-            {/* Username */}
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-mid)' }}>
-                Username
-              </label>
+      <main className="flex-1 flex items-center justify-center px-4 py-12">
+        <div className="w-full max-w-[400px] flex flex-col gap-8">
+          <div className="flex flex-col gap-2">
+            <span className="eyebrow">Staff access</span>
+            <h1 className="serif" style={{ margin: 0, fontSize: 36, fontWeight: 500, lineHeight: 1.1, letterSpacing: '-0.015em' }}>Sign in</h1>
+            <p style={{ margin: 0, color: 'var(--ink-2)' }}>Use the account your administrator created for you.</p>
+          </div>
+
+          <form onSubmit={e => { e.preventDefault(); signIn(username, password, 'form') }} className="flex flex-col gap-5" noValidate>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="username" style={{ fontWeight: 500 }}>Username</label>
               <input
-                type="text"
-                value={username}
-                onChange={e => setUsername(e.target.value)}
-                required
-                autoFocus
-                className="w-full rounded-lg px-3 py-2.5 text-sm outline-none transition-all"
-                style={{
-                  background: 'var(--cream)',
-                  border: '1.5px solid var(--cream-dark)',
-                  color: 'var(--text-dark)',
-                }}
-                onFocus={e => { e.target.style.borderColor = 'var(--gold)'; e.target.style.boxShadow = '0 0 0 3px rgba(201,168,76,0.1)' }}
-                onBlur={e => { e.target.style.borderColor = 'var(--cream-dark)'; e.target.style.boxShadow = 'none' }}
-                placeholder="admin"
+                id="username" type="text" autoComplete="username" autoFocus required
+                value={username} onChange={e => setUsername(e.target.value)}
+                className="focus:[border-color:var(--accent)]" style={field}
               />
             </div>
-
-            {/* Password */}
-            <div className="flex flex-col gap-1">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-mid)' }}>
-                Password
-              </label>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="password" style={{ fontWeight: 500 }}>Password</label>
               <div className="relative">
                 <input
-                  type={showPass ? 'text' : 'password'}
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  required
-                  className="w-full rounded-lg px-3 py-2.5 text-sm outline-none transition-all pr-10"
-                  style={{
-                    background: 'var(--cream)',
-                    border: '1.5px solid var(--cream-dark)',
-                    color: 'var(--text-dark)',
-                  }}
-                  onFocus={e => { e.target.style.borderColor = 'var(--gold)'; e.target.style.boxShadow = '0 0 0 3px rgba(201,168,76,0.1)' }}
-                  onBlur={e => { e.target.style.borderColor = 'var(--cream-dark)'; e.target.style.boxShadow = 'none' }}
-                  placeholder="••••••••"
+                  id="password" type={showPass ? 'text' : 'password'} autoComplete="current-password" required
+                  value={password} onChange={e => setPassword(e.target.value)}
+                  className="focus:[border-color:var(--accent)]" style={{ ...field, paddingRight: 64 }}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPass(v => !v)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-xs"
-                  style={{ color: 'var(--text-light)' }}
+                  aria-pressed={showPass}
+                  className="absolute right-1 top-1/2 -translate-y-1/2"
+                  style={{ height: 36, padding: '0 10px', border: 0, background: 'transparent', color: 'var(--ink-2)', font: 'inherit', fontSize: 13, cursor: 'pointer' }}
                 >
                   {showPass ? 'Hide' : 'Show'}
                 </button>
               </div>
             </div>
 
-            {/* Error */}
-            {error && (
-              <div
-                className="rounded-lg px-3 fpy-2 text-xs"
-                style={{ background: 'var(--danger-bg)', color: 'var(--danger)' }}
-              >
-                {error}
-              </div>
-            )}
+            <div role="alert" aria-live="assertive" style={{ minHeight: error ? undefined : 0 }}>
+              {error && (
+                <p style={{ margin: 0, padding: '10px 12px', borderRadius: 4, background: 'var(--danger-bg)', color: 'var(--danger)', fontSize: 13.5 }}>{error}</p>
+              )}
+            </div>
 
-            {/* Submit */}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-xl py-3 text-sm font-semibold transition-all mt-1"
-              style={{
-                background: loading ? 'rgba(10,22,40,0.5)' : 'var(--navy)',
-                color: '#fff',
-                cursor: loading ? 'not-allowed' : 'pointer',
-              }}
-            >
-              {loading ? 'Signing in…' : 'Sign in'}
+            <button type="submit" className="btn-solid" style={{ height: 44 }} disabled={!!loading || !username.trim() || !password}>
+              {loading === 'form' ? 'Signing in…' : 'Sign in'}
             </button>
           </form>
-        </div>
 
-        <p className="text-center mt-6 text-xs" style={{ color: 'var(--text-light)' }}>
-          Staff access only · Contact your admin to create an account
-        </p>
-      </div>
+          {DEMO_USER && DEMO_PASS && (
+            <div className="flex flex-col gap-3 pt-6" style={{ borderTop: '1px solid var(--line)' }}>
+              <p style={{ margin: 0, color: 'var(--ink-2)', fontSize: 13.5 }}>
+                No account? Explore with synthetic claims and policy data.
+              </p>
+              <button className="btn-outline" style={{ height: 44 }} disabled={!!loading} onClick={() => signIn(DEMO_USER, DEMO_PASS, 'demo')}>
+                {loading === 'demo' ? 'Opening the demo…' : 'Continue with the demo account'}
+              </button>
+            </div>
+          )}
+        </div>
+      </main>
+
+      <footer className="px-4 py-6 text-center" style={{ fontSize: 12.5, color: 'var(--muted)', borderTop: '1px solid var(--line)' }}>
+        Staff access only. Contact your administrator to create an account.
+      </footer>
     </div>
   )
 }

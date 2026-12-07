@@ -37,117 +37,54 @@ function riskClass(level) {
   return 'low'
 }
 
-function getTime() {
-  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+const TONE = {
+  high:   { text: 'var(--risk)',    fill: 'var(--risk-fill)', word: 'High' },
+  medium: { text: 'var(--warning)', fill: 'var(--risk-soft)', word: 'Medium' },
+  low:    { text: 'var(--ok)',      fill: 'var(--ok)',        word: 'Low' },
 }
 
 export default function FraudCard({ data }) {
   const navigate = useNavigate()
-  const rc   = riskClass(data.riskLevel)
-  const prob = data.probability !== null ? data.probability.toFixed(1) + '%' : '—'
-  const cls  = data.classification || (rc === 'high' ? 'Suspicious' : 'Normal')
-
-  const scoreColor = rc === 'high' ? 'var(--danger)' : rc === 'medium' ? 'var(--warning)' : 'var(--success)'
-  const recBg      = rc === 'high' ? 'var(--danger-bg)' : rc === 'medium' ? 'var(--warning-bg)' : 'var(--success-bg)'
-  const recBorder  = rc === 'high' ? 'rgba(229,62,62,0.2)' : rc === 'medium' ? 'rgba(214,158,46,0.2)' : 'rgba(47,133,90,0.2)'
-  const recColor   = rc === 'high' ? 'var(--danger)' : rc === 'medium' ? 'var(--warning)' : 'var(--success)'
-  const recIcon    = rc === 'high' ? '⚠️' : rc === 'medium' ? '⚡' : '✅'
+  const rc = riskClass(data.riskLevel)
+  const tone = TONE[rc]
+  const pct = data.probability
+  const filled = pct !== null ? Math.max(0, Math.min(10, Math.round(pct / 10))) : 0
 
   return (
-    <div
-      className="rounded-2xl overflow-hidden max-w-sm"
-      style={{
-        background: 'var(--white)',
-        border: '0.5px solid var(--cream-dark)',
-        borderBottomLeftRadius: 4,
-      }}
-    >
-      {/* Header */}
-      <div
-        className="flex items-center gap-3 px-4 py-3"
-        style={{ background: 'var(--navy)' }}
-      >
-        <div
-          className="w-7 h-7 rounded-lg flex items-center justify-center text-sm flex-shrink-0"
-          style={{ background: 'var(--gold-soft)', border: '0.5px solid var(--gold-border)' }}
-        >
-          🔍
-        </div>
-        <div>
-          <p className="text-sm font-medium text-white">Fraud assessment result</p>
-          <p className="text-xs" style={{ color: 'rgba(255,255,255,0.35)' }}>
-            Processed · {getTime()}
-          </p>
-        </div>
+    <section aria-label="Fraud assessment result" className="flex flex-col gap-4" style={{ border: '1px solid var(--line)', background: 'var(--surface)', padding: 20, maxWidth: 520 }}>
+      <h3 className="eyebrow" style={{ margin: 0 }}>Fraud risk assessment</h3>
+
+      <div className="flex items-baseline justify-between gap-4">
+        <span className="serif" style={{ fontSize: 44, fontWeight: 500, lineHeight: 1, letterSpacing: '-0.02em' }}>
+          {pct !== null ? `${pct.toFixed(1)}%` : '—'}
+        </span>
+        <span className="serif" style={{ fontSize: 20, color: tone.text }}>{data.riskLevel ? `${tone.word} risk` : ''}</span>
       </div>
 
-      {/* Body */}
-      <div className="p-4">
-        {/* Score grid */}
-        <div className="grid grid-cols-3 gap-2 mb-3">
-          {[
-            { label: 'Probability', value: prob },
-            { label: 'Risk', value: data.riskLevel || '—' },
-            { label: 'Status', value: cls },
-          ].map(({ label, value }) => (
-            <div
-              key={label}
-              className="rounded-lg p-2 text-center"
-              style={{ background: 'var(--cream)' }}
-            >
-              <p className="text-xs mb-1" style={{ color: 'var(--text-light)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                {label}
-              </p>
-              <p className="text-sm font-semibold" style={{ color: scoreColor }}>{value}</p>
-            </div>
-          ))}
+      {pct !== null && (
+        <div role="img" aria-label={`${pct.toFixed(1)} percent fraud probability`} className="grid gap-[3px]" style={{ gridTemplateColumns: 'repeat(10, minmax(0, 1fr))' }}>
+          {Array.from({ length: 10 }, (_, i) => <span key={i} style={{ height: 6, background: i < filled ? tone.fill : 'var(--line-soft)' }} />)}
         </div>
+      )}
 
-        <hr style={{ borderColor: 'var(--cream-dark)', marginBottom: 9 }} />
+      {data.recommendation && (
+        <p className="serif" style={{ margin: 0, fontSize: 18, lineHeight: 1.3, fontWeight: 500 }}>{data.recommendation}</p>
+      )}
 
-        {/* Recommendation */}
-        {data.recommendation && (
-          <div
-            className="flex gap-2 items-start rounded-lg px-3 py-2 text-xs"
-            style={{ background: recBg, border: `0.5px solid ${recBorder}`, color: recColor }}
-          >
-            {recIcon} {data.recommendation}
-          </div>
-        )}
-
-        {/* Auto-fill note */}
-        {data.autoFilled.length > 0 && (
-          <div
-            className="rounded-lg px-3 py-2 text-xs mt-2"
-            style={{ background: 'var(--warning-bg)', border: '0.5px solid rgba(214,158,46,0.2)' }}
-          >
-            ⚠️ <strong>{data.autoFilled.length} auto-filled:</strong>{' '}
-            {data.autoFilled.map(x => `${x.f}: ${x.v}`).join(' · ')}
-          </div>
-        )}
-
-        <p className="text-xs mt-2" style={{ color: 'var(--text-light)', lineHeight: 1.5 }}>
-          Model precision ~21% · Triage signal only — final decision requires human review.
+      {data.autoFilled.length > 0 && (
+        <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-2)' }}>
+          <strong style={{ fontWeight: 600 }}>Filled with defaults:</strong> {data.autoFilled.map(x => `${x.f} (${x.v})`).join(', ')}
         </p>
+      )}
 
-        {/* Actions */}
-        <div className="flex gap-2 mt-3 pt-3" style={{ borderTop: '0.5px solid var(--cream-dark)' }}>
-          <button
-            onClick={() => navigate('/dashboard')}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all"
-            style={{ background: 'rgba(201,168,76,0.1)', border: '0.5px solid rgba(201,168,76,0.3)', color: 'var(--gold)' }}
-          >
-            📊 Dashboard
-          </button>
-          <button
-            onClick={() => navigate('/analytics')}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-medium transition-all"
-            style={{ background: 'rgba(201,168,76,0.1)', border: '0.5px solid rgba(201,168,76,0.3)', color: 'var(--gold)' }}
-          >
-            📈 Analytics
-          </button>
-        </div>
+      <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
+        A risk signal to guide review, not proof of fraud. A person makes the final decision.
+      </p>
+
+      <div className="flex flex-wrap gap-2 pt-3" style={{ borderTop: '1px solid var(--line-soft)' }}>
+        <button className="btn-outline" style={{ height: 36 }} onClick={() => navigate('/fraud')}>Open fraud tool</button>
+        <button className="btn-outline" style={{ height: 36 }} onClick={() => navigate('/dashboard')}>Dashboard</button>
       </div>
-    </div>
+    </section>
   )
 }

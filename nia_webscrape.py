@@ -1,62 +1,80 @@
-import os
-import requests
+"""Spool public NIA PDFs, FAQs, and market articles into insurance_docs/."""
+
+from __future__ import annotations
+
 import urllib3
 from bs4 import BeautifulSoup
-from urllib.parse import unquote
+
+from spool_utils import (
+    NAICOM_PDF_DIR,
+    NIA_TXT_DIR,
+    create_session,
+    spool_wordpress_site,
+)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-}
+BASE_URL = "https://nigeriainsurers.org"
+ALLOWED_DOMAINS = ("nigeriainsurers.org", "niid.org", "naicom.gov.ng")
 
-os.makedirs("naicom_docs", exist_ok=True)
+# Skip legacy pre-2020 digests; discover current NIA publications dynamically via WP API / sitemap
+KNOWN_PDFS: list[str] = []
 
-# ── PDFs ─────────────────────────────────────────────────────────────
-PDFS = [
-    "https://naicom.gov.ng/wp-content/uploads/2025/08/NIIRA-2025.pdf",
-    "https://nigeriainsurers.org/wp-content/uploads/2023/05/publications_Digest2016.pdf",
-    "http://www.nigeriainsurers.org/publications/NIA-DIGEST-BOOK.pdf",
+NIA_TXT_PAGES = [
+    ("https://nigeriainsurers.org/faqs/", "NIA_FAQs.txt"),
+    ("https://nigeriainsurers.org/", "NIA_About.txt"),
 ]
 
-for pdf_url in PDFS:
-    filename = unquote(pdf_url.split("/")[-1])
-    path = os.path.join("naicom_docs", filename)
-    if os.path.exists(path):
-        print(f"  skip: {filename}")
-        continue
-    print(f"  downloading: {filename}")
-    try:
-        r = requests.get(pdf_url, headers=HEADERS, timeout=30, verify=False)
-        r.raise_for_status()
-        with open(path, "wb") as f:
-            f.write(r.content)
-        print(f"    saved ({len(r.content) // 1024} KB)")
-    except Exception as e:
-        print(f"    FAILED: {e}")
-
-# ── Web pages scraped as text ─────────────────────────────────────────
-NIA_PAGES = [
-    ("https://nigeriainsurers.org/faqs/",       "NIA_FAQs.txt"),
-    ("https://nigeriainsurers.org/",             "NIA_About.txt"),
+NIA_HTML_PAGES = [
+    f"{BASE_URL}/faqs/",
+    f"{BASE_URL}/publications/",
+    f"{BASE_URL}/motor-insurance/",
+    f"{BASE_URL}/niid/",
+    f"{BASE_URL}/about-us/",
+    f"{BASE_URL}/member-companies/",
 ]
 
-for url, filename in NIA_PAGES:
-    path = os.path.join("naicom_docs", filename)
-    if os.path.exists(path):
-        print(f"  skip: {filename}")
-        continue
-    print(f"  scraping: {url}")
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=20)
-        soup = BeautifulSoup(r.text, "html.parser")
-        for tag in soup(["script", "style", "nav", "footer"]):
-            tag.decompose()
-        text = soup.get_text(separator="\n", strip=True)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f"Source: {url}\n\n{text}")
-        print(f"    saved ({len(text) // 1024} KB text)")
-    except Exception as e:
-        print(f"    FAILED: {e}")
+SITEMAP_KEYWORDS = (
+    "faq", "motor", "niid", "claim", "digest", "publication", "member", "news",
+)
 
-print(f"\nDone. Files in naicom_docs/: {len(os.listdir('naicom_docs'))}")
+
+def spool_nia() -> None:
+    """Download NIA PDFs, txt references, and Markdown articles into insurance_docs/."""
+    session = create_session()
+
+    NIA_TXT_DIR.mkdir(parents=True, exist_ok=True)
+    for url, filename in NIA_TXT_PAGES:
+        out_path = NIA_TXT_DIR / filename
+        if out_path.exists() and out_path.stat().st_size > 0:
+            continue
+        print(f"Scraping txt: {url}")
+        try:
+            resp = session.get(url, timeout=20)
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "lxml")
+            for tag in soup(["script", "style", "nav", "footer"]):
+                tag.decompose()
+            text = soup.get_text(separator="\n", strip=True)
+            out_path.write_text(f"Source: {url}\n\n{text}", encoding="utf-8")
+        except Exception as exc:
+            print(f"  FAILED {filename}: {exc}")
+
+    counts, md_saved = spool_wordpress_site(
+        session=session,
+        base_url=BASE_URL,
+        prefix="nia",
+        allowed_domains=ALLOWED_DOMAINS,
+        scrape_pages=NIA_HTML_PAGES,
+        known_pdfs=KNOWN_PDFS,
+        sitemap_keywords=SITEMAP_KEYWORDS,
+        pdf_dir=NAICOM_PDF_DIR,
+    )
+    print(
+        f"\nNIA done. PDFs -> {counts['saved']} saved, {counts['skip']} skipped, "
+        f"{counts['failed']} failed. Markdown articles saved -> {md_saved}."
+    )
+
+
+if __name__ == "__main__":
+    spool_nia()

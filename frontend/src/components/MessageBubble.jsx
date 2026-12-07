@@ -8,84 +8,54 @@ function getTime(ts) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
-function AiBubble({ content, streaming }) {
-  if (isFraudResult(content)) {
-    return <FraudCard data={parseFraudResult(content)} />
-  }
-  if (streaming && !content) {
-    return (
-      <div
-        className="px-3.5 py-2.5 rounded-2xl"
-        style={{
-          background: 'var(--white)',
-          border: '0.5px solid var(--cream-dark)',
-          borderBottomLeftRadius: 4,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 5,
-          height: 38,
-        }}
-      >
-        <span className="typing-dot" />
-        <span className="typing-dot" />
-        <span className="typing-dot" />
-      </div>
-    )
-  }
+// While the agent works: one plain line, e.g. "Looking up NAICOM and CIIN guidance…".
+function Working({ steps = [] }) {
+  const current = steps[steps.length - 1] || 'Thinking'
+  return (
+    <div className="flex items-center gap-2.5" role="status" aria-live="polite" style={{ color: 'var(--ink-2)' }}>
+      <span className="step-pulse" aria-hidden="true" />
+      <span>{current}…</span>
+    </div>
+  )
+}
+
+function AiBody({ content, streaming, steps }) {
+  if (isFraudResult(content)) return <FraudCard data={parseFraudResult(content)} />
+  if (streaming && !content) return <Working steps={steps} />
   return (
     <div
-      className="px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed ai-content"
-      style={{
-        background: 'var(--white)',
-        color: 'var(--text-dark)',
-        border: '0.5px solid var(--cream-dark)',
-        borderBottomLeftRadius: 4,
-        wordBreak: 'break-word',
+      className="ai-content"
+      style={{ color: 'var(--ink)', wordBreak: 'break-word', fontSize: 14.5, lineHeight: 1.65 }}
+      dangerouslySetInnerHTML={{
+        __html: streaming
+          ? marked.parse(content) + '<span class="inline-block w-0.5 h-3.5 bg-current ml-0.5 animate-pulse" />'
+          : marked.parse(content),
       }}
-      dangerouslySetInnerHTML={{ __html: streaming ? marked.parse(content) + '<span class="inline-block w-0.5 h-3.5 bg-current ml-0.5 animate-pulse" />' : marked.parse(content) }}
     />
   )
 }
 
-export default function MessageBubble({ message, username }) {
-  const { role, content, timestamp, streaming } = message
+export default function MessageBubble({ message, username, isLast }) {
+  const { role, content, timestamp, streaming, steps } = message
   const isUser = role === 'user'
 
   return (
-    <div className={`flex gap-2 items-end anim-msg ${isUser ? 'flex-row-reverse' : ''}`}>
-      {/* Avatar */}
-      <div
-        className="w-7 h-7 rounded-lg flex-shrink-0 flex items-center justify-center text-xs font-semibold"
-        style={isUser
-          ? { background: 'var(--gold-soft)', border: '0.5px solid var(--gold-border)', color: '#7a5c10' }
-          : { background: 'var(--navy)', color: 'var(--gold)' }
-        }
-      >
-        {isUser ? (username || 'U').slice(0, 2).toUpperCase() : 'AI'}
+    <article
+      className="grid grid-cols-1 sm:grid-cols-[96px_minmax(0,1fr)] gap-1 sm:gap-5 anim-msg"
+      style={{ paddingBottom: isLast ? 0 : 24, borderBottom: isLast ? 'none' : '1px solid var(--line-soft)' }}
+    >
+      <div className="flex sm:flex-col items-baseline sm:items-start gap-2 sm:gap-0.5">
+        <span style={{ fontWeight: 600 }}>{isUser ? (username || 'You') : 'InsurAI'}</span>
+        <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>{getTime(timestamp)}</span>
       </div>
 
-      {/* Content */}
-      <div className={`flex flex-col gap-1 max-w-[72%] ${isUser ? 'items-end' : ''}`}>
+      <div className="flex flex-col gap-3 min-w-0">
         {isUser ? (
-          <div
-            className="px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed"
-            style={{
-              background: 'var(--navy)',
-              color: 'rgba(255,255,255,0.92)',
-              borderBottomRightRadius: 4,
-              wordBreak: 'break-word',
-            }}
-          >
-            {content}
-          </div>
+          <p style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 14.5, lineHeight: 1.65 }}>{content}</p>
         ) : (
-          <AiBubble content={content} streaming={streaming} />
+          <AiBody content={content} streaming={streaming} steps={steps} />
         )}
-
-        <span className="text-xs px-1" style={{ color: 'var(--text-light)' }}>
-          {getTime(timestamp)}
-        </span>
       </div>
-    </div>
+    </article>
   )
 }

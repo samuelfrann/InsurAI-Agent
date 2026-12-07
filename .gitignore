@@ -56,3 +56,7 @@ npm-debug.log*
 # ── Scripts output ────────────────────────────────
 scripts/__pycache__/
 .hf-deploy/
+*.mp4
+chroma_db_backup/
+.env*
+!.env.example

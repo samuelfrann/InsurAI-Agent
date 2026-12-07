@@ -9,6 +9,19 @@ from backend.config import settings
 
 
 @lru_cache(maxsize=1)
+def model_version() -> str:
+    """Identifies the exact model file behind a score: name + first 12 hex of its SHA-256."""
+    import hashlib, os
+    path = settings.model_path
+    try:
+        with open(path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()[:12]
+        return f"{os.path.basename(path)}@{digest}"
+    except OSError:
+        return "unknown"
+
+
+@lru_cache(maxsize=1)
 def get_fraud_model() -> CatBoostClassifier:
     """Load model once from the path in config (no hardcoded paths)."""
     model = CatBoostClassifier()
@@ -163,4 +176,7 @@ def fraud_detection_tool(**kwargs) -> str:
         )
     except Exception as e:
         import traceback
-        return f"❌ Error during fraud assessment: {str(e)}\nTraceback: {traceback.format_exc()}"
+        print(f"⚠️  Fraud assessment failed: {e}")
+        traceback.print_exc()
+        return ("The fraud model couldn't score this claim (an internal error). "
+                "Tell the staff member to try again or use the Fraud tool; don't show error details.")

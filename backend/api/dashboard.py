@@ -74,20 +74,22 @@ async def dashboard_stats(current_user: str = Depends(get_current_user)):
 
 @router.get('/analytics/data')
 async def analytics_data(current_user: str = Depends(get_current_user)):
+    since = (date.today() - timedelta(days=13)).isoformat()
+
     rows = _sdb.execute("""
-        SELECT date(created_at) AS day, COUNT(*) AS cnt
-        FROM sessions WHERE username = ? AND date(created_at) >= date('now', '-13 days')
+        SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
+        FROM sessions WHERE username = ? AND substr(created_at, 1, 10) >= ?
         GROUP BY day ORDER BY day
-    """, (current_user,)).fetchall()
+    """, (current_user, since)).fetchall()
     sessions_map = {r[0]: r[1] for r in rows}
 
     rows2 = _sdb.execute("""
-        SELECT date(m.timestamp) AS day, COUNT(*) AS cnt
+        SELECT substr(m.timestamp, 1, 10) AS day, COUNT(*) AS cnt
         FROM messages m
         INNER JOIN sessions s ON m.thread_id = s.thread_id
-        WHERE s.username = ? AND m.role = 'ai' AND m.content LIKE '%Fraud Probability%' AND date(m.timestamp) >= date('now', '-13 days')
+        WHERE s.username = ? AND m.role = 'ai' AND m.content LIKE '%Fraud Probability%' AND substr(m.timestamp, 1, 10) >= ?
         GROUP BY day ORDER BY day
-    """, (current_user,)).fetchall()
+    """, (current_user, since)).fetchall()
     fraud_map = {r[0]: r[1] for r in rows2}
 
     today = date.today()
@@ -116,4 +118,61 @@ async def analytics_data(current_user: str = Depends(get_current_user)):
 
     return {
         "labels": labels, "sessions_by_day": sessions_data, "fraud_by_day": fraud_data, "risk_distribution": risk_counts
+    }
+
+# ── Real assessment summary for the Dashboard ────────────────────────────────
+# Read from fraud_assessments (one row per assessment). Cover type and police
+# report come from the saved form data, because the base_policy column is not
+# filled by /fraud/assess.
+_FLAGGED = {"HIGH", "MEDIUM"}
+
+
+def _form_value(form_data: dict, key: str):
+    if not isinstance(form_data, dict):
+        return None
+    for src in (form_data.get("processed"), form_data, (form_data.get("raw") or {}).get("form")):
+        if isinstance(src, dict) and src.get(key) not in (None, ""):
+            return src.get(key)
+    return None
+
+
+@router.get('/dashboard/assessments')
+async def dashboard_assessments(current_user: str = Depends(get_current_user)):
+    import json
+    rows = _sdb.execute(
+        "SELECT risk_level, probability, form_data FROM fraud_assessments WHERE username = ?",
+        (current_user,),
+    ).fetchall()
+
+    by_risk = {"HIGH": 0, "MEDIUM": 0, "LOW-MEDIUM": 0, "LOW": 0}
+    by_policy: dict = {}
+    by_police: dict = {}
+    probs = []
+    for risk, prob, fd_raw in rows:
+        risk = (risk or "LOW").upper()
+        by_risk[risk] = by_risk.get(risk, 0) + 1
+        flagged = risk in _FLAGGED
+        if prob is not None:
+            probs.append(float(prob))
+        try:
+            fd = json.loads(fd_raw) if fd_raw else {}
+        except (TypeError, ValueError):
+            fd = {}
+        for bucket, key in ((by_policy, "BasePolicy"), (by_police, "PoliceReportFiled")):
+            val = _form_value(fd, key) or "Not recorded"
+            b = bucket.setdefault(str(val), {"total": 0, "flagged": 0})
+            b["total"] += 1
+            b["flagged"] += int(flagged)
+
+    total = len(rows)
+    flagged = by_risk["HIGH"] + by_risk["MEDIUM"]
+    return {
+        "total": total,
+        "flagged": flagged,
+        "cleared": total - flagged,
+        "flag_rate_pct": round(flagged / total * 100) if total else 0,
+        "avg_probability_pct": round(sum(probs) / len(probs) * 100, 1) if probs else None,
+        "by_risk": by_risk,
+        "by_policy": by_policy,
+        "by_police_report": by_police,
     }

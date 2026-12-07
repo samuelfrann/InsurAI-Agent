@@ -3,53 +3,90 @@
 @tailwind utilities;
 
 :root {
-  --navy: #0a1628;
-  --navy-mid: #0f2040;
-  --navy-light: #1a3560;
-  --gold: #c9a84c;
-  --gold-light: #e8c870;
-  --gold-soft: rgba(201, 168, 76, 0.12);
-  --gold-border: rgba(201, 168, 76, 0.3);
-  --cream: #f8f4ed;
-  --cream-dark: #ede8df;
-  --text-dark: #1a1a2e;
-  --text-mid: #4a5568;
-  --text-light: #8a96a8;
-  --white: #ffffff;
-  --danger: #e53e3e;
-  --danger-bg: #fff5f5;
-  --warning: #d69e2e;
-  --warning-bg: #fffff0;
-  --success: #2f855a;
-  --success-bg: #f0fff4;
+  /* ── Institutional palette ── */
+  --paper:        #F5F3EE;   /* page ground */
+  --surface:      #FBFAF7;   /* bars, panels, composer */
+  --ink:          #1B1E24;   /* primary text */
+  --ink-2:        #2E2B26;   /* secondary text */
+  --muted:        #4A463F;   /* labels, timestamps (8.5:1 on paper) */
+  --line:         #DAD6CC;   /* structural borders */
+  --line-soft:    #E3DFD6;   /* row dividers */
+  --line-strong:  #B9B3A5;   /* control outlines */
+  --hover:        #ECE9E1;
+  --accent:       #1E3A5F;   /* ink navy */
+  --accent-hover: #0F2440;
+  --on-accent:    #FBFAF7;
+  --risk:         #8A350D;   /* high-risk text */
+  --risk-fill:    #9C3D10;
+  --risk-soft:    #C98A6A;
+  --ok:           #24503F;
+  /* Chart series (validated: lightness, chroma, CVD, contrast) */
+  --chart-1:      #2F5F9E;
+  --chart-2:      #B4541C;
+  /* "Raises risk" in score explanations: a clear red, 5:1+ as text */
+  --raise:        #C62828;
 
-  /* Theme-aware component tokens */
-  --card-bg: #ffffff;
-  --card-border: rgba(0, 0, 0, 0.08);
-  --card-hover: rgba(0, 0, 0, 0.03);
-  --input-bg: #ffffff;
-  --input-border: rgba(0, 0, 0, 0.12);
-  --text-secondary: #6b7a8d;
+  /* ── Legacy names, remapped so un-ported pages follow the new palette ── */
+  --navy: var(--accent);
+  --navy-mid: #2A4A72;
+  --navy-light: #3A5D88;
+  --gold: #A8843C;
+  --gold-light: #C4A35E;
+  --gold-soft: rgba(168, 132, 60, 0.12);
+  --gold-border: rgba(168, 132, 60, 0.35);
+  --cream: var(--paper);
+  --cream-dark: var(--line);
+  --text-dark: var(--ink);
+  --text-mid: var(--ink-2);
+  --text-light: var(--muted);
+  --white: var(--surface);
+  --danger: #A12A1F;
+  --danger-bg: #F7E9E5;
+  --warning: #8A5A0D;
+  --warning-bg: #F6EEDC;
+  --success: var(--ok);
+  --success-bg: #E5EEE8;
+
+  --card-bg: var(--surface);
+  --card-border: var(--line);
+  --card-hover: var(--hover);
+  --input-bg: var(--surface);
+  --input-border: var(--line-strong);
+  --text-secondary: var(--muted);
+
+  --font-serif: 'Newsreader', Georgia, serif;
+  --font-sans:  'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono:  'IBM Plex Mono', ui-monospace, monospace;
 }
 
 .dark {
-  --cream: #090e17;
-  --cream-dark: #1e2d42;
-  --white: #111c2e;
-  --text-dark: #e2e8f0;
-  --text-mid: #94a3b8;
-  --text-light: #4a5568;
-  --danger-bg: rgba(229, 62, 62, 0.1);
-  --warning-bg: rgba(214, 158, 46, 0.1);
-  --success-bg: rgba(47, 133, 90, 0.1);
+  --paper:        #17181B;
+  --surface:      #1F2125;
+  --ink:          #ECE9E1;
+  --ink-2:        #DDD9CF;
+  --muted:        #BDB8AC;
+  --line:         #34363B;
+  --line-soft:    #2A2C30;
+  --line-strong:  #4A4C52;
+  --hover:        #2A2C31;
+  --accent:       #9DB8DA;
+  --accent-hover: #B8CDE6;
+  --on-accent:    #10141A;
+  --risk:         #E3A07C;
+  --risk-fill:    #D07A4E;
+  --risk-soft:    #8A5A42;
+  --ok:           #8CC2A8;
+  --chart-1:      #6E9BD6;
+  --chart-2:      #D07A4E;
+  --raise:        #F26B5E;
 
-  /* Theme-aware component tokens */
-  --card-bg: #111e2e;
-  --card-border: rgba(255, 255, 255, 0.07);
-  --card-hover: rgba(255, 255, 255, 0.03);
-  --input-bg: #1e2d45;
-  --input-border: rgba(255, 255, 255, 0.12);
-  --text-secondary: #7a90a8;
+  --navy-mid: #2A3E58;
+  --navy-light: #3A5072;
+  --danger: #F08B7E;
+  --danger-bg: rgba(240, 139, 126, 0.1);
+  --warning: #E0B160;
+  --warning-bg: rgba(224, 177, 96, 0.1);
+  --success-bg: rgba(140, 194, 168, 0.1);
 }
 
 * {
@@ -59,41 +96,94 @@
 }
 
 body {
-  font-family: 'DM Sans', sans-serif;
-  background: var(--cream);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--paper);
 }
+
+/* ── Shared institutional controls ── */
+.btn-solid, .btn-outline {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 40px; padding: 0 16px; border-radius: 4px;
+  font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: background-color .15s, filter .15s;
+}
+.btn-solid { border: 0; background: var(--accent); color: var(--on-accent); }
+.btn-solid:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-solid:disabled { opacity: .45; cursor: not-allowed; }
+.btn-outline { border: 1px solid var(--line-strong); background: transparent; color: var(--ink); }
+.btn-outline:hover:not(:disabled) { background: var(--hover); }
+.btn-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border: 0; border-radius: 4px;
+  background: transparent; color: var(--ink-2); cursor: pointer; flex: none;
+}
+.btn-icon:hover { background: var(--hover); color: var(--ink); }
+.eyebrow {
+  font-size: 12px; font-weight: 500; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted);
+}
+.mono { font-family: var(--font-mono); }
+.serif { font-family: var(--font-serif); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* Markdown inside AI bubbles */
 .ai-content h1,
 .ai-content h2,
 .ai-content h3 {
-  font-family: 'DM Serif Display', serif;
-  color: var(--navy);
-  margin: 8px 0 3px;
-  font-weight: 400;
+  font-family: var(--font-serif);
+  color: var(--ink);
+  margin: 14px 0 6px;
+  font-weight: 500;
+  line-height: 1.25;
 }
-.dark .ai-content h1,
-.dark .ai-content h2,
-.dark .ai-content h3 {
-  color: #e2e8f0;
-}
-.ai-content p { margin-bottom: 6px; }
+.ai-content h1 { font-size: 24px; }
+.ai-content h2 { font-size: 21px; }
+.ai-content h3 { font-size: 18px; }
+.ai-content > :first-child { margin-top: 0; }
+.ai-content p { margin-bottom: 10px; }
 .ai-content p:last-child { margin-bottom: 0; }
 .ai-content ul,
-.ai-content ol { padding-left: 16px; margin: 4px 0; }
-.ai-content li { margin-bottom: 3px; }
+.ai-content ol { padding-left: 20px; margin: 6px 0 10px; }
+.ai-content li { margin-bottom: 6px; }
 .ai-content strong { font-weight: 600; }
+.ai-content a { color: var(--accent); }
 .ai-content code {
-  background: var(--cream-dark);
+  font-family: var(--font-mono);
+  background: var(--hover);
   padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 12px;
+  border-radius: 2px;
+  font-size: 12.5px;
 }
+.ai-content table { border-collapse: collapse; width: 100%; margin: 8px 0 12px; font-size: 13px; }
+.ai-content th, .ai-content td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
+.ai-content th { border-bottom: 1px solid var(--ink); font-weight: 600; }
+.ai-content blockquote { border-left: 2px solid var(--line-strong); padding-left: 12px; color: var(--ink-2); font-style: italic; }
 
 /* Scrollbar */
-::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--cream-dark); border-radius: 4px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
+
+/* The Assistant's conversation has its own scrollbar: always shown, with a
+   visible track and a darker bar that is easy to find and drag */
+.assist-scroll::-webkit-scrollbar { width: 14px; }
+.assist-scroll::-webkit-scrollbar-track { background: var(--line-soft); border-left: 1px solid var(--line); }
+.assist-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--muted);
+  background-color: color-mix(in srgb, var(--muted) 65%, var(--paper));
+  border: 3px solid transparent; background-clip: padding-box;
+  border-radius: 7px; min-height: 48px;
+}
+.assist-scroll::-webkit-scrollbar-thumb:hover, .assist-scroll::-webkit-scrollbar-thumb:active { background-color: var(--muted); }
+/* Firefox has no ::-webkit-scrollbar. (Chrome and Edge would ignore the rules
+   above if scrollbar-color were set, so it is given to Firefox only.) */
+@supports not selector(::-webkit-scrollbar) {
+  .assist-scroll { scrollbar-color: color-mix(in srgb, var(--muted) 65%, var(--paper)) var(--line-soft); }
+}
 
 /* Animations */
 @keyframes msgIn {
@@ -118,7 +208,13 @@ body {
 
 /* Sessions scrollbar */
 .sessions-scroll::-webkit-scrollbar { width: 3px; }
-.sessions-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.08); border-radius: 2px; }
+.sessions-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 2px; }
+
+/* Agent step indicator */
+@keyframes stepPulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
+.step-pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: stepPulse 1.2s ease-in-out infinite; flex: none; }
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }
 
 /* Sidebar mobile overlay */
 .sidebar-overlay {

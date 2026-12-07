@@ -5,6 +5,8 @@ import Chat from './pages/Chat'
 import Dashboard from './pages/Dashboard'
 import Analytics from './pages/Analytics'
 import FraudTool from './pages/FraudTool'
+import KnowledgeBase from './pages/KnowledgeBase'
+import AuditTrail from './pages/AuditTrail'
 import Layout from './components/Layout'
 import { getToken } from './lib/api'
 
@@ -45,6 +47,8 @@ export default function App() {
           <Route path="/analytics" element={<Analytics />} />
           <Route path="/fraud" element={<FraudTool />} />
           <Route path="/fraud/:threadId" element={<FraudTool />} />
+          <Route path="/knowledge" element={<KnowledgeBase />} />
+          <Route path="/audit" element={<AuditTrail />} />
         </Route>
 
         {/* Startup page: signed-out visitors land on /demo, signed-in ones on /chat */}

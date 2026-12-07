@@ -1,262 +1,327 @@
 import { useState, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useOutletContext } from 'react-router-dom'
+import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom'
 import { authFetch } from '../lib/api'
-import {
-  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend
-} from 'recharts'
+import { OUTCOMES, outcomeOf } from '../components/OutcomeSummary'
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
+
+// Recharts draws SVG with literal colours, so read the theme tokens from CSS.
+function readTokens() {
+  const cs = getComputedStyle(document.documentElement)
+  const v = name => cs.getPropertyValue(name).trim()
+  return {
+    ink: v('--ink'), muted: v('--muted'), line: v('--line'), lineSoft: v('--line-soft'),
+    surface: v('--surface'), accent: v('--chart-1'), risk: v('--chart-2'), hover: v('--hover'),
+    ...Object.fromEntries(OUTCOMES.map(o => [o.key, o.color])),
+  }
+}
+
+function useTokens(darkMode) {
+  const [t, setT] = useState(readTokens)
+  useEffect(() => {
+    // Layout applies the .dark class in its own effect, which runs after ours.
+    const id = requestAnimationFrame(() => setT(readTokens()))
+    return () => cancelAnimationFrame(id)
+  }, [darkMode])
+  return t
+}
+
+function Panel({ title, note, children }) {
+  return (
+    <section className="flex flex-col gap-4" style={{ border: '1px solid var(--line)', background: 'var(--surface)', padding: 20 }}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="eyebrow" style={{ margin: 0 }}>{title}</h2>
+        {note}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function ChartTooltip({ active, payload, label, t }) {
+  if (!active || !payload?.length) return null
+  return (
+    <div style={{ background: t.surface, border: `1px solid ${t.line}`, padding: '8px 12px', borderRadius: 4, fontSize: 13, color: t.ink }}>
+      <div style={{ color: t.muted, marginBottom: 4 }}>{payload[0]?.payload?.tip || label}</div>
+      {payload.map(p => (
+        <div key={p.dataKey} className="flex items-center gap-2">
+          <span aria-hidden="true" style={{ width: 10, height: 10, background: p.color }} />
+          {p.name}: <strong style={{ fontWeight: 600 }}>{p.value}</strong>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// ── The period shown ─────────────────────────────────────────────────────────
+const PERIODS = [
+  { key: '7d', label: 'Last 7 days' },
+  { key: '14d', label: 'Last 14 days' },
+  { key: '30d', label: 'Last 30 days' },
+  { key: '90d', label: 'Last 90 days' },
+  { key: 'month', label: 'This month' },
+  { key: 'lastmonth', label: 'Last month' },
+  { key: 'year', label: 'This year' },
+  { key: 'all', label: 'All time' },
+  { key: 'custom', label: 'Custom dates' },
+]
+const DEFAULT_PERIOD = '14d'
+
+
+// Dates are the operator's local calendar days, written YYYY-MM-DD
+const pad = n => String(n).padStart(2, '0')
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const parseYmd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d) }
+const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && Number(s.slice(0, 4)) >= 2000 && ymd(parseYmd(s)) === s
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)
+const today = () => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()) }
+const fmtDay = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+const fmtFull = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+const rangeText = (a, b) => ymd(a) === ymd(b) ? fmtFull(a)
+  : `${a.getFullYear() === b.getFullYear() ? fmtDay(a) : fmtFull(a)} – ${fmtFull(b)}`
+
+function periodRange(key, firstDay) {
+  const t = today()
+  switch (key) {
+    case '7d': return [addDays(t, -6), t]
+    case '30d': return [addDays(t, -29), t]
+    case '90d': return [addDays(t, -89), t]
+    case 'month': return [new Date(t.getFullYear(), t.getMonth(), 1), t]
+    case 'lastmonth': return [new Date(t.getFullYear(), t.getMonth() - 1, 1), new Date(t.getFullYear(), t.getMonth(), 0)]
+    case 'year': return [new Date(t.getFullYear(), 0, 1), t]
+    case 'all': return [firstDay && firstDay < t ? firstDay : t, t]
+    default: return [addDays(t, -13), t]
+  }
+}
+
+// One bar per day up to a month, per week (Monday to Sunday) up to six months, then per month
+function periodBars(from, to) {
+  const span = Math.round((to - from) / 86400000) + 1
+  const unit = span <= 31 ? 'day' : span <= 183 ? 'week' : 'month'
+  let cur = unit === 'week' ? addDays(from, -((from.getDay() + 6) % 7))
+    : unit === 'month' ? new Date(from.getFullYear(), from.getMonth(), 1) : from
+  const bars = []
+  while (cur <= to) {
+    const next = unit === 'day' ? addDays(cur, 1) : unit === 'week' ? addDays(cur, 7) : new Date(cur.getFullYear(), cur.getMonth() + 1, 1)
+    const start = cur < from ? from : cur
+    const end = addDays(next, -1) > to ? to : addDays(next, -1)
+    bars.push({
+      start: ymd(start), end: ymd(end), count: 0,
+      label: unit === 'month' ? start.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) : fmtDay(start),
+      tip: rangeText(start, end),
+    })
+    cur = next
+  }
+  return { unit, bars }
+}
+
+// The day an assessment was started (older servers only send the last update)
+function dayOf(s) {
+  const d = new Date(s.created_at || s.updated_at || '')
+  return isNaN(d) ? null : ymd(d)
+}
+
+const control = { height: 40, padding: '0 10px', borderRadius: 4, border: '1px solid var(--line-strong)', background: 'var(--surface)', color: 'var(--ink)', font: 'inherit' }
+const controlLabel = { fontSize: 13, fontWeight: 500, color: 'var(--ink-2)' }
+
+// A date box that lets the operator finish typing before the charts change
+function DateField({ id, label, value, max, onCommit, scheme }) {
+  const [v, setV] = useState(value)
+  useEffect(() => setV(value), [value])
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} style={controlLabel}>{label}</label>
+      <input id={id} type="date" value={v} max={max}
+        onChange={e => { setV(e.target.value); if (isDate(e.target.value)) onCommit(e.target.value) }}
+        onBlur={() => setV(value)}
+        className="outline-none focus:[border-color:var(--accent)]" style={{ ...control, colorScheme: scheme }} />
+    </div>
+  )
+}
 
 export default function Analytics() {
   const navigate = useNavigate()
-  const { darkMode, setDarkMode } = useOutletContext()
+  const { darkMode } = useOutletContext()
+  const t = useTokens(darkMode)
   const [sessions, setSessions] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [state, setState] = useState('loading')
+  const [params, setParams] = useSearchParams()
 
-  useEffect(() => {
+  function load() {
+    setState('loading')
     authFetch('/sessions')
-      .then(r => r.json())
-      .then(data => {
-        setSessions(data)
-        setLoading(false)
-      })
-      .catch(() => setLoading(false))
-  }, [])
+      .then(r => { if (!r.ok) throw new Error(); return r.json() })
+      .then(data => { setSessions(Array.isArray(data) ? data : []); setState('ready') })
+      .catch(() => setState('error'))
+  }
+  useEffect(load, [])
 
-  // --- DATA PROCESSING ---
-  const fraudRuns = sessions.filter(s => s.session_type === 'fraud')
+  const fraudRuns = sessions
+    .filter(s => s.session_type === 'fraud')
+    .map(s => ({ ...s, day: dayOf(s) }))
+    .filter(s => s.day)
 
-  // 1. Time-Series: Last 14 Days
-  const last14Days = [...Array(14)].map((_, i) => {
-    const d = new Date()
-    d.setDate(d.getDate() - (13 - i))
-    return d.toISOString().split('T')[0]
-  })
+  // The period: a preset, or the operator's own From and To dates. It is kept in
+  // the page address, so a refresh or a shared link shows the same period.
+  const firstDay = fraudRuns.reduce((min, s) => (!min || s.day < min ? s.day : min), null)
+  const period = PERIODS.some(p => p.key === params.get('period')) ? params.get('period') : DEFAULT_PERIOD
+  let [from, to] = periodRange(period, firstDay ? parseYmd(firstDay) : null)
+  if (period === 'custom' && isDate(params.get('from')) && isDate(params.get('to'))) {
+    from = parseYmd(params.get('from')); to = parseYmd(params.get('to'))
+    if (from > to) [from, to] = [to, from]
+  }
+  const fromStr = ymd(from), toStr = ymd(to), todayStr = ymd(today())
 
-  const dailyData = last14Days.map(date => ({
-    date: new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-    fullDate: date,
-    count: 0
-  }))
+  function choosePeriod(key) {
+    if (key === 'custom') setParams({ period: 'custom', from: fromStr, to: toStr }, { replace: true })
+    else setParams(key === DEFAULT_PERIOD ? {} : { period: key }, { replace: true })
+  }
+  // Typing a date switches to custom dates. A start after the end moves the end along, and the reverse.
+  function chooseDate(which, value) {
+    const v = value > todayStr ? todayStr : value
+    let f = which === 'from' ? v : fromStr
+    let e = which === 'to' ? v : toStr
+    if (f > e) { if (which === 'from') e = f; else f = e }
+    setParams({ period: 'custom', from: f, to: e }, { replace: true })
+  }
 
-  fraudRuns.forEach(s => {
-    if (!s.updated_at) return
-    const dateStr = new Date(s.updated_at).toISOString().split('T')[0]
-    const dayMatch = dailyData.find(d => d.fullDate === dateStr)
-    if (dayMatch) dayMatch.count++
-  })
+  const inPeriod = fraudRuns.filter(s => s.day >= fromStr && s.day <= toStr)
 
-  // 2. Cross-Variable: Risk by Vehicle Make
-  const makeStats = {}
-  let highCount = 0, medCount = 0, lowCount = 0
+  const { unit, bars } = periodBars(from, to)
+  inPeriod.forEach(s => { const b = bars.find(b => s.day >= b.start && s.day <= b.end); if (b) b.count++ })
 
-  fraudRuns.forEach(s => {
+  // How the claims in the period turned out, overall and by vehicle make (title is "<Make> — <outcome>")
+  const counts = { refer: 0, review: 0, clear: 0, pending: 0 }
+  const makes = {}
+  inPeriod.forEach(s => {
+    const o = outcomeOf(s.title)
     const parts = (s.title || '').split(' — ')
-    const make = parts[0] || 'Unknown'
-    const riskRaw = parts[1] || ''
-
-    if (riskRaw.includes('HIGH')) highCount++
-    else if (riskRaw.includes('MEDIUM') && !riskRaw.includes('LOW-MEDIUM')) medCount++
-    else lowCount++
-
-    if (!makeStats[make]) makeStats[make] = { name: make, total: 0, flagged: 0 }
-    makeStats[make].total++
-    if (riskRaw.includes('HIGH') || (riskRaw.includes('MEDIUM') && !riskRaw.includes('LOW-MEDIUM'))) {
-      makeStats[make].flagged++
-    }
+    const make = parts.length > 1 && parts[0].trim() ? parts[0].trim() : 'Make not entered'
+    counts[o]++
+    makes[make] = makes[make] || { name: make, total: 0, refer: 0, review: 0, clear: 0, pending: 0 }
+    makes[make].total++
+    makes[make][o]++
   })
+  const makeData = Object.values(makes).sort((a, b) => b.total - a.total).slice(0, 7)
+  const shownOutcomes = OUTCOMES.filter(o => o.key !== 'pending' || counts.pending > 0)
 
-  const makeChartData = Object.values(makeStats)
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 7)
 
-  // 3. Risk Distribution Pie Data
-  const pieData = [
-    { name: 'High Risk', value: highCount, color: '#e05555' },
-    { name: 'Medium Risk', value: medCount, color: '#d4962a' },
-    { name: 'Low / Clear', value: lowCount, color: '#3aaa72' }
-  ].filter(d => d.value > 0)
-
-  // Theme colour tokens
-  const t = darkMode ? {
-    bg:           '#0d1520',
-    card:         '#111e2e',
-    cardBorder:   'rgba(255,255,255,0.07)',
-    text:         '#e2eaf5',
-    textMid:      '#7a90a8',
-    headerBorder: 'rgba(255,255,255,0.04)',
-    btnBorder:    'rgba(255,255,255,0.11)',
-    btnColor:     '#7a90a8',
-    tooltipBg:    '#0a1628',
-    tooltipBorder:'rgba(255,255,255,0.1)',
-    gridStroke:   'rgba(255,255,255,0.04)',
-    axisColor:    '#7a90a8',
-    barTotal:     '#1a3560',
-    toggleBg:     'rgba(255,255,255,0.06)',
-    toggleBorder: 'rgba(255,255,255,0.1)',
-    toggleColor:  'rgba(255,255,255,0.6)',
-  } : {
-    bg:           '#f5f2ed',
-    card:         '#ffffff',
-    cardBorder:   'rgba(0,0,0,0.08)',
-    text:         '#1a1a2e',
-    textMid:      '#4a5568',
-    headerBorder: 'rgba(0,0,0,0.06)',
-    btnBorder:    'rgba(0,0,0,0.12)',
-    btnColor:     '#4a5568',
-    tooltipBg:    '#ffffff',
-    tooltipBorder:'rgba(0,0,0,0.12)',
-    gridStroke:   'rgba(0,0,0,0.06)',
-    axisColor:    '#4a5568',
-    barTotal:     '#c9a84c',
-    toggleBg:     'rgba(0,0,0,0.04)',
-    toggleBorder: 'rgba(0,0,0,0.1)',
-    toggleColor:  '#4a5568',
-  }
-
-  const injectedStyles = `
-    .analytics-bg { background: ${t.bg}; color: ${t.text}; font-family: 'DM Sans', sans-serif; min-height: 100%; }
-    .a-card { background: ${t.card}; border: 1px solid ${t.cardBorder}; border-radius: 12px; }
-    .a-card-head { padding: 16px 20px; border-bottom: 1px solid ${t.cardBorder}; }
-    .recharts-tooltip-wrapper { outline: none; }
-  `
-
-  const CustomTooltip = ({ active, payload, label }) => {
-    if (active && payload && payload.length) {
-      return (
-        <div style={{ background: t.tooltipBg, border: `1px solid ${t.tooltipBorder}`, padding: '10px 14px', borderRadius: '8px' }}>
-          <p style={{ margin: '0 0 6px 0', fontSize: '12px', color: t.textMid }}>{label}</p>
-          {payload.map((p, i) => (
-            <p key={i} style={{ margin: 0, fontSize: '14px', fontWeight: 600, color: p.color || '#c9a84c' }}>
-              {p.name}: {p.value}
-            </p>
-          ))}
-        </div>
-      )
-    }
-    return null
-  }
-
-  if (loading) return (
-    <div style={{ background: t.bg, color: t.textMid, padding: '40px', textAlign: 'center', minHeight: '100%' }}>
-      Loading analytics...
-    </div>
-  )
+  const axis = { tick: { fill: t.muted, fontSize: 12 }, axisLine: false, tickLine: false }
+  // Native date pickers and the select arrow follow the app's theme, not the computer's
+  const scheme = darkMode ? 'dark' : 'light'
 
   return (
-    <div className="analytics-bg">
-      <style>{injectedStyles}</style>
-
-      {/* HEADER */}
-      <div style={{ padding: '30px 40px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${t.headerBorder}` }}>
-        <div>
-          <h1 style={{ fontFamily: "'DM Serif Display', serif", fontSize: '26px', fontWeight: 400, margin: 0, color: t.text }}>Strategic Analytics</h1>
-          <p style={{ fontSize: '13px', color: t.textMid, margin: '4px 0 0 0' }}>Macro trends and fraud model performance</p>
-        </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          {/* Theme toggle */}
-          <button
-            onClick={() => setDarkMode(v => !v)}
-            title="Toggle theme"
-            style={{ width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 8, border: `1px solid ${t.toggleBorder}`, background: t.toggleBg, color: t.toggleColor, cursor: 'pointer', flexShrink: 0 }}
-          >
-            {darkMode ? (
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                <circle cx="12" cy="12" r="5" />
-                <line x1="12" y1="1" x2="12" y2="3" /><line x1="12" y1="21" x2="12" y2="23" />
-                <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" /><line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-                <line x1="1" y1="12" x2="3" y2="12" /><line x1="21" y1="12" x2="23" y2="12" />
-                <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" /><line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
-              </svg>
-            ) : (
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
-              </svg>
-            )}
-          </button>
-          <button onClick={() => navigate('/chat')} style={{ height: '36px', padding: '0 16px', background: 'transparent', border: `1px solid ${t.btnBorder}`, borderRadius: '8px', color: t.btnColor, fontSize: '12px', cursor: 'pointer' }}>
-            ← Back to Workspace
-          </button>
-        </div>
-      </div>
-
-      <div style={{ padding: '30px 40px', maxWidth: '1200px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '24px' }}>
-
-        {/* ROW 1: Trend Line & Pie */}
-        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '24px' }}>
-
-          {/* Trend Line */}
-          <div className="a-card">
-            <div className="a-card-head">
-              <h2 style={{ fontSize: '14px', fontWeight: 600, margin: 0, color: t.text }}>Assessment Volume (Last 14 Days)</h2>
-            </div>
-            <div style={{ padding: '20px', height: '300px' }}>
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={dailyData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="colorCount" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#c9a84c" stopOpacity={0.3}/>
-                      <stop offset="95%" stopColor="#c9a84c" stopOpacity={0}/>
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke={t.gridStroke} vertical={false} />
-                  <XAxis dataKey="date" tick={{ fill: t.axisColor, fontSize: 11 }} axisLine={false} tickLine={false} dy={10} />
-                  <YAxis allowDecimals={false} tick={{ fill: t.axisColor, fontSize: 11 }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<CustomTooltip />} />
-                  <Area type="monotone" dataKey="count" name="Assessments" stroke="#c9a84c" strokeWidth={3} fillOpacity={1} fill="url(#colorCount)" />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
+    <div className="flex flex-col min-h-full">
+      <section className="px-4 md:px-10 pt-6 md:pt-8 pb-5 md:pb-6" style={{ borderBottom: '1px solid var(--line)' }}>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="eyebrow">Analytics</div>
+            <h1 className="serif" style={{ margin: 0, fontSize: 'clamp(26px, 3.2vw, 36px)', fontWeight: 500, lineHeight: 1.12, letterSpacing: '-0.015em' }}>
+              Trends over time
+            </h1>
+            <span style={{ color: 'var(--muted)' }}>How many claims you assess, and where the flags fall.</span>
           </div>
-
-          {/* Risk Pie */}
-          <div className="a-card">
-            <div className="a-card-head">
-              <h2 style={{ fontSize: '14px', fontWeight: 600, margin: 0, color: t.text }}>Overall Risk Distribution</h2>
-            </div>
-            <div style={{ padding: '20px', height: '300px', display: 'flex', flexDirection: 'column' }}>
-              {pieData.length === 0 ? (
-                <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: t.textMid, fontSize: '13px' }}>No data yet</div>
-              ) : (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie data={pieData} cx="50%" cy="45%" innerRadius={60} outerRadius={85} paddingAngle={2} dataKey="value" stroke="none">
-                      {pieData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={entry.color} />
-                      ))}
-                    </Pie>
-                    <Tooltip content={<CustomTooltip />} />
-                    <Legend verticalAlign="bottom" height={36} iconType="circle" wrapperStyle={{ fontSize: '12px', color: t.textMid }} />
-                  </PieChart>
-                </ResponsiveContainer>
-              )}
-            </div>
-          </div>
+          <button className="btn-outline" onClick={() => navigate('/dashboard')}>Open dashboard</button>
         </div>
+      </section>
 
-        {/* ROW 2: Bar Chart (Vehicle Makes) */}
-        <div className="a-card">
-          <div className="a-card-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h2 style={{ fontSize: '14px', fontWeight: 600, margin: 0, color: t.text }}>Fraud Flags by Vehicle Make</h2>
-            <span style={{ fontSize: '11px', color: t.textMid, padding: '4px 10px', background: darkMode ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)', borderRadius: '12px' }}>Top 7 volume</span>
-          </div>
-          <div style={{ padding: '20px 20px 10px 0', height: '320px' }}>
-            {makeChartData.length === 0 ? (
-              <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: t.textMid, fontSize: '13px' }}>No vehicle data available</div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={makeChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={t.gridStroke} vertical={false} />
-                  <XAxis dataKey="name" tick={{ fill: t.axisColor, fontSize: 11 }} axisLine={false} tickLine={false} dy={10} />
-                  <YAxis allowDecimals={false} tick={{ fill: t.axisColor, fontSize: 11 }} axisLine={false} tickLine={false} />
-                  <Tooltip content={<CustomTooltip />} cursor={{ fill: darkMode ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)' }} />
-                  <Bar dataKey="total" name="Total Claims" fill={t.barTotal} radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="flagged" name="Flagged (High/Med)" fill="#e05555" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            )}
-          </div>
+      <div className="flex-1 px-4 md:px-10 py-7">
+        <div className="max-w-[1100px] flex flex-col gap-6">
+          {state === 'loading' && (
+            <p role="status" className="flex items-center gap-2.5" style={{ color: 'var(--muted)' }}>
+              <span className="step-pulse" aria-hidden="true" /> Loading…
+            </p>
+          )}
+          {state === 'error' && (
+            <div className="flex flex-wrap items-center gap-3" style={{ color: 'var(--danger)' }}>
+              Could not load analytics. Is the API running?
+              <button className="btn-outline" onClick={load}>Try again</button>
+            </div>
+          )}
+
+          {state === 'ready' && (
+            <>
+              <div role="group" aria-label="Period shown" className="flex flex-wrap items-end gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="analytics-period" style={controlLabel}>Period</label>
+                  <select id="analytics-period" value={period} onChange={e => choosePeriod(e.target.value)}
+                    className="outline-none focus:[border-color:var(--accent)]" style={{ ...control, paddingRight: 6, colorScheme: scheme }}>
+                    {PERIODS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+                  </select>
+                </div>
+                <DateField id="analytics-from" label="From" value={fromStr} max={todayStr} scheme={scheme} onCommit={v => chooseDate('from', v)} />
+                <DateField id="analytics-to" label="To" value={toStr} max={todayStr} scheme={scheme} onCommit={v => chooseDate('to', v)} />
+              </div>
+
+              <Panel title={`Claims checked per ${unit}`}
+ note={<span style={{ fontSize: 12, color: 'var(--muted)' }}>{rangeText(from, to)} · {inPeriod.length} total</span>}>
+                <div style={{ height: 260 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={bars} margin={{ top: 8, right: 8, left: -24, bottom: 0 }} barCategoryGap="30%">
+                      <CartesianGrid stroke={t.lineSoft} vertical={false} />
+                      <XAxis dataKey="label" {...axis} interval="preserveStartEnd" minTickGap={16} />
+                      <YAxis allowDecimals={false} {...axis} label={{ value: 'Claims', angle: -90, position: 'insideLeft', offset: 30, fill: t.muted, fontSize: 12 }} />
+                      <Tooltip content={<ChartTooltip t={t} />} cursor={{ fill: t.hover }} />
+                      <Bar dataKey="count" name="Claims checked" fill={t.accent} radius={[4, 4, 0, 0]} maxBarSize={48} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </Panel>
+
+              <Panel
+                title="Outcomes by vehicle make"
+                note={
+                  <span className="flex flex-wrap items-center gap-x-4 gap-y-1" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                    {shownOutcomes.map(o => (
+                      <span key={o.key} className="flex items-center gap-1.5"><span aria-hidden="true" style={{ width: 10, height: 10, borderRadius: 2, background: t[o.key] }} />{o.label}</span>
+                    ))}
+                  </span>
+                }
+              >
+                {makeData.length === 0 ? (
+                  <p style={{ margin: 0, color: 'var(--ink-2)' }}>
+                    {fraudRuns.length === 0 ? 'No assessments yet. Run one in the fraud tool to see it here.' : 'No claims were checked in this period.'}
+                  </p>
+                ) : (
+                  <>
+                    <div style={{ height: 300 }}>
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={makeData} margin={{ top: 8, right: 8, left: -24, bottom: 0 }} barCategoryGap="28%">
+                          <CartesianGrid stroke={t.lineSoft} vertical={false} />
+                          <XAxis dataKey="name" {...axis} />
+                          <YAxis allowDecimals={false} {...axis} label={{ value: 'Claims', angle: -90, position: 'insideLeft', offset: 30, fill: t.muted, fontSize: 12 }} />
+                          <Tooltip content={<ChartTooltip t={t} />} cursor={{ fill: t.hover }} />
+                          {shownOutcomes.map((o, i) => (
+                            <Bar key={o.key} dataKey={o.key} name={o.label} stackId="outcome" fill={t[o.key]} stroke={t.surface} strokeWidth={2}
+                              maxBarSize={48} radius={i === shownOutcomes.length - 1 ? [4, 4, 0, 0] : 0} />
+                          ))}
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <details style={{ fontSize: 13 }}>
+                      <summary className="cursor-pointer" style={{ color: 'var(--ink-2)', minHeight: 32, display: 'flex', alignItems: 'center' }}>Show as table</summary>
+                      <table className="w-full mt-2" style={{ borderCollapse: 'collapse' }}>
+                        <thead>
+                          <tr style={{ borderBottom: '1px solid var(--ink)' }}>
+                            {['Make', 'Checked', ...shownOutcomes.map(o => o.label)].map(h => <th key={h} scope="col" className="eyebrow text-left" style={{ padding: '6px 10px 6px 0', fontWeight: 500 }}>{h}</th>)}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {makeData.map(m => (
+                            <tr key={m.name} style={{ borderBottom: '1px solid var(--line-soft)' }}>
+                              <td style={{ padding: '8px 10px 8px 0' }}>{m.name}</td>
+                              <td className="mono" style={{ padding: '8px 10px 8px 0' }}>{m.total}</td>
+                              {shownOutcomes.map(o => <td key={o.key} className="mono" style={{ padding: '8px 10px 8px 0' }}>{m[o.key]}</td>)}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </details>
+                  </>
+                )}
+              </Panel>
+            </>
+          )}
         </div>
-
       </div>
     </div>
   )

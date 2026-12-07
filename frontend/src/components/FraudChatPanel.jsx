@@ -2,6 +2,8 @@ import { useState, useRef, useEffect } from 'react'
 import { marked } from 'marked'
 import { authFetch } from '../lib/api'
 import { getToken } from '../lib/api'
+import { prepareUpload } from '../lib/upload'
+import { UserFacingError, httpError, friendlyMessage } from '../lib/errors'
 
 marked.setOptions({ breaks: true })
 
@@ -16,38 +18,28 @@ Return the JSON like this:
 \`\`\`json
 {
   "Fault": "Third Party",
-  "BasePolicy": "All Perils",
-  "VehicleCategory": "Sport",
+  "BasePolicy": "Comprehensive",
+  "VehicleCategory": "Saloon",
   "Make": "Mercedes",
   "Sex": "Male",
-  "Month": "Jan",
-  "MonthClaimed": "Jan",
-  "DayOfWeek": "Monday",
-  "DayOfWeekClaimed": "Tuesday",
   "PoliceReportFiled": "No",
   "Age": 35,
-  "Year": 2024,
-  "AgeOfVehicle": 2,
-  "AgeOfPolicyHolder": 33,
   "PastNumberOfClaims": 3,
-  "NumberOfSuppliments": 4,
   "VehicleValueNGN": 200000000,
   "AccidentArea": "Urban",
   "WitnessPresent": "No",
   "AgentType": "External",
-  "Days_Policy_Accident": "none",
-  "Days_Policy_Claim": "1 to 7",
-  "AddressChange_Claim": "under 6 months",
-  "DriverRating": 1
+  "AddressChange_Claim": "under 6 months"
 }
 \`\`\`
 
-Only include fields you actually found. Use the EXACT field names shown above. Numbers for Age, Year, AgeOfVehicle, AgeOfPolicyHolder, PastNumberOfClaims, NumberOfSuppliments, VehicleValueNGN, DriverRating — not strings.`
+In your visible reply to the claims officer, never mention JSON, code blocks, field names or assumptions about them; the JSON block is read by the app, not by people. Only include fields you actually found. Use the EXACT field names shown above. VehicleCategory must be one of: Saloon, Sports Utility, Jeep, Truck, Pickup. BasePolicy must be "Third Party" or "Comprehensive". Numbers for Age, PastNumberOfClaims, VehicleValueNGN — not strings. Never work out days of the week, months, years, week numbers, vehicle or policyholder ages, or days since the policy started: InsurAI calculates those from the dates on the documents.`
 
 const TABLE_FIELD_MAP = {
   'fault': 'Fault',
   'cover type': 'BasePolicy',
   'base policy': 'BasePolicy',
+  'cover': 'BasePolicy',
   'vehicle category': 'VehicleCategory',
   'vehicle make': 'Make',
   'make': 'Make',
@@ -79,7 +71,6 @@ const TABLE_FIELD_MAP = {
   'days: policy → claim': 'Days_Policy_Claim',
   'days policy → claim': 'Days_Policy_Claim',
   'address change': 'AddressChange_Claim',
-  'driver rating': 'DriverRating',
   'marital status': 'MaritalStatus',
 }
 
@@ -108,7 +99,7 @@ function extractFields(text) {
 
     // Numeric fields — extract first number
     if (['Age','Year','AgeOfVehicle','AgeOfPolicyHolder',
-         'PastNumberOfClaims','NumberOfSuppliments','DriverRating'].includes(formKey)) {
+         'PastNumberOfClaims'].includes(formKey)) {
       const n = value.match(/\d+/)
       value = n ? Number(n[0]) : value
     }
@@ -134,22 +125,43 @@ function readFileAsBase64(f) {
   })
 }
 
-export default function FraudChatPanel({ ensureThreadId, onFieldsExtracted, existingThreadId, onExifResult }) {
+
+// Replies are for claims handlers: no developer wording, even if the model slips.
+function forStaff(text) {
+  return text
+    .replace(/```json[\s\S]*?```/gi, '')
+    .replace(/assumptions?\s+(?:made\s+)?in\s+the\s+json/gi, 'What I assumed when filling in the form')
+    .replace(/\b(?:in|from|to)\s+the\s+json\b/gi, 'in the form')
+    .replace(/\bjson\s+(?:block|code block|object)\b/gi, 'form')
+    .replace(/\bJSON\b/g, 'form')
+    .trim()
+}
+
+export default function FraudChatPanel({ ensureThreadId, onFieldsExtracted, existingThreadId, onExifResult, onActivity, onCase }) {
   const [messages, setMessages]   = useState([])
   const [input, setInput]         = useState('')
-  const [file, setFile]           = useState(null)
+  const [files, setFiles]         = useState([])
+  const MAX_FILES = 8
   const [streaming, setStreaming] = useState(false)
-  const [collapsed, setCollapsed] = useState(false)
-  const endRef                    = useRef(null)
   const fileRef                   = useRef(null)
+  const listRef                   = useRef(null)
 
+  // Scrolling: follow new text only while the reader is at the bottom, so they can
+  // scroll up to re-read a reply even while the next one is being written.
+  const atBottomRef = useRef(true)
+  const onListScroll = () => {
+    const el = listRef.current
+    if (el) atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
+  }
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const el = listRef.current
+    if (el && atBottomRef.current) el.scrollTop = el.scrollHeight
   }, [messages])
 
   useEffect(() => {
+    atBottomRef.current = true
     setMessages([])
-    setFile(null)
+    setFiles([])
     if (!existingThreadId) return
     authFetch(`/sessions/${existingThreadId}/history`)
       .then(r => r.json())
@@ -167,7 +179,7 @@ export default function FraudChatPanel({ ensureThreadId, onFieldsExtracted, exis
               if (hintIdx !== -1) content = content.slice(0, hintIdx)
             }
           } else {
-            content = content.replace(/```json[\s\S]*?```/gi, '').trim()
+            content = forStaff(content)
           }
           return { role: isUser ? 'user' : 'ai', content }
         }))
@@ -176,15 +188,16 @@ export default function FraudChatPanel({ ensureThreadId, onFieldsExtracted, exis
   }, [existingThreadId])
 
   function handleFileChange(e) {
-    const f = e.target.files[0]
-    if (f) {
-      setFile(f)
+    const picked = Array.from(e.target.files || [])
+    setFiles(prev => [...prev, ...picked].slice(0, MAX_FILES))
+    // Each photo gets its own metadata check
+    for (const f of picked) {
       const isImage = f.type.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp)$/i.test(f.name)
       if (isImage && onExifResult) {
         readFileAsBase64(f).then(base64 => {
           authFetch('/fraud/check-photo-metadata', {
             method: 'POST',
-            body: JSON.stringify({ image_data: base64, file_name: f.name }),
+            body: JSON.stringify({ image_data: base64, file_name: f.name, thread_id: existingThreadId || undefined }),
           })
             .then(r => r.json())
             .then(result => onExifResult(result))
@@ -197,28 +210,40 @@ export default function FraudChatPanel({ ensureThreadId, onFieldsExtracted, exis
 
   const handleSend = async () => {
     if (streaming) return
-    if (!input.trim() && !file) return
+    if (!input.trim() && !files.length) return
 
-    const userText = input + (file ? `  📎 ${file.name}` : '')
+    const names = files.map(f => f.name).join(', ')
+    const userText = input + (files.length ? `${input ? '\n\n' : ''}Attached: ${names}` : '')
+    atBottomRef.current = true
     setMessages(m => [...m, { role: 'user', content: userText }, { role: 'ai', content: '' }])
     setStreaming(true)
 
     const query   = `You are an insurance fraud analyst assistant. A claims officer has provided claim information below. Your job is to read it, give a brief helpful response, then ALWAYS end with a JSON code block of the extracted fields so the form can be populated automatically.
 
 Claim information provided:
-${input || `(see attached document${file ? `: ${file.name}` : ''})`}
+${input || `(see attached document${files.length > 1 ? 's' : ''}: ${names})`}
 ${EXTRACTION_HINT}`
-    const rawFile = file
-    setInput(''); setFile(null)
+    const rawFiles = files
+    setInput(''); setFiles([])
 
-    let filePayload = {}
-    if (rawFile) {
-      const base64 = await readFileAsBase64(rawFile)
-      filePayload = { file_data: base64, file_type: rawFile.type, file_name: rawFile.name }
-    }
+    const prepared = await Promise.all(rawFiles.map(prepareUpload))
+    const filePayload = prepared.length ? { files: prepared } : {}
 
     const threadId = await ensureThreadId()
     const token    = getToken()
+
+    // 1. Photos join the case file first: compared with the claimed vehicle and damage,
+    //    so this reply (and the checks) already know whether they match.
+    const photos = prepared.filter(p => p.file_type.startsWith('image/'))
+    if (photos.length) {
+      try {
+        const r = await authFetch(`/fraud/sessions/${threadId}/intake`, {
+          method: 'POST', body: JSON.stringify({ files: photos.map(p => ({ ...p, group: 'photos' })) }),
+        })
+        const c = await r.json().catch(() => null)
+        if (r.ok && c && onCase) onCase(c)
+      } catch { /* the chat still goes ahead */ }
+    }
 
     try {
       const res = await fetch(BASE + '/fraud/chat/stream', {
@@ -227,7 +252,7 @@ ${EXTRACTION_HINT}`
         body:    JSON.stringify({ query, thread_id: threadId, ...filePayload }),
       })
 
-      if (!res.ok) throw new Error(`Server error ${res.status}`)
+      if (!res.ok) throw httpError(res.status)
 
       const reader  = res.body.getReader()
       const decoder = new TextDecoder()
@@ -247,6 +272,7 @@ ${EXTRACTION_HINT}`
           if (raw === '[DONE]') break
           let evt
           try { evt = JSON.parse(raw) } catch { continue }
+          if (evt.error) throw new UserFacingError(evt.error)
           if (evt.token) {
             if (!firstToken) { firstToken = true; aiContent = '' }
             aiContent += evt.token
@@ -262,7 +288,7 @@ ${EXTRACTION_HINT}`
       const fields = extractFields(aiContent)
       if (fields && onFieldsExtracted) onFieldsExtracted(fields)
 
-      const displayContent = aiContent.replace(/```json[\s\S]*?```/gi, '').trim()
+      const displayContent = forStaff(aiContent)
       setMessages(m => {
         const u = [...m]
         u[u.length - 1] = { role: 'ai', content: displayContent }
@@ -272,137 +298,102 @@ ${EXTRACTION_HINT}`
     } catch (e) {
       setMessages(m => {
         const u = [...m]
-        u[u.length - 1] = { role: 'ai', content: `Error: ${e.message}` }
+        u[u.length - 1] = { role: 'ai', content: friendlyMessage(e) }
         return u
       })
     } finally {
       setStreaming(false)
+      onActivity?.()
+    }
+
+    // 2. Facts typed in the message (police station, other vehicle's plate…) go into
+    //    the case file, so the form and the checks reflect them.
+    if (input.trim().length > 12 && onCase) {
+      try {
+        const r = await authFetch(`/fraud/sessions/${threadId}/notes`, { method: 'POST', body: JSON.stringify({ text: input.trim() }) })
+        const d = await r.json().catch(() => null)
+        if (r.ok && d?.case) {
+          onCase(d.case)
+          const added = Object.keys(d.added || {}).map(k => k.replace(/_/g, ' '))
+          setMessages(m => [...m, { role: 'note', content: `Added to the claim file: ${added.join(', ')}` }])
+        }
+      } catch { /* optional */ }
     }
   }
 
   return (
-    <div style={panelStyle}>
-      <div style={headerStyle} onClick={() => setCollapsed(c => !c)}>
-        <span>💬 AI Assistant — upload a claim document to auto-fill the form</span>
-        <span>{collapsed ? '▸' : '▾'}</span>
+    <div className="flex flex-col h-full min-h-0">
+      <div className="flex-shrink-0 px-5 pt-5 pb-3 flex flex-col gap-1">
+        <h2 className="eyebrow" style={{ margin: 0 }}>Assistant</h2>
+        <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-2)' }}>
+          Attach a claim form, police report or photo, or describe the claim. I'll fill in the form for you.
+        </p>
       </div>
 
-      {!collapsed && (
-        <>
-          <div style={messagesStyle}>
-            {messages.length === 0 && (
-              <p style={hintStyle}>
-                Upload a claim PDF or describe the claim — I'll extract the fields and fill the form below.
-              </p>
-            )}
-            {messages.map((m, i) => (
-              m.role === 'user' ? (
-                <div key={i} style={userBubble}>{m.content}</div>
+      <div ref={listRef} onScroll={onListScroll} className="assist-scroll flex-1 min-h-0 overflow-y-scroll px-5 py-3 flex flex-col gap-4" aria-live="polite">
+        {messages.map((m, i) => (
+          m.role === 'note' ? (
+            <p key={i} style={{ margin: 0, fontSize: 12.5, color: 'var(--ok)' }}>✓ {m.content}</p>
+          ) : m.role === 'user' ? (
+            <div key={i} className="flex flex-col gap-1" style={{ paddingBottom: 12, borderBottom: '1px solid var(--line-soft)' }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>You</span>
+              <p style={{ margin: 0, fontSize: 13.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.content}</p>
+            </div>
+          ) : (
+            <div key={i} className="flex flex-col gap-1" style={{ paddingBottom: 12, borderBottom: '1px solid var(--line-soft)' }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>InsurAI</span>
+              {m.content ? (
+                <div className="ai-content" style={{ fontSize: 13.5, lineHeight: 1.6, wordBreak: 'break-word' }} dangerouslySetInnerHTML={{ __html: marked.parse(m.content) }} />
               ) : (
-                <div
-                  key={i}
-                  style={aiBubble}
-                  dangerouslySetInnerHTML={{
-                    __html: m.content
-                      ? marked.parse(m.content)
-                      : (streaming && i === messages.length - 1 ? '…' : '')
-                  }}
-                />
-              )
-            ))}
-            <div ref={endRef} />
-          </div>
-
-          <div style={inputRowStyle}>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".pdf,image/*"
-              style={{ display: 'none' }}
-              onChange={handleFileChange}
-            />
-            <button onClick={() => fileRef.current?.click()} style={iconBtnStyle} title="Attach file">
-              📎
-            </button>
-            {file && (
-              <div style={fileChipStyle}>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }}>
-                  📄 {file.name}
+                <span className="flex items-center gap-2" style={{ fontSize: 13.5, color: 'var(--ink-2)' }}>
+                  <span className="step-pulse" aria-hidden="true" /> Reading the claim…
                 </span>
-                <button onClick={() => setFile(null)} style={fileChipXStyle} title="Remove">✕</button>
-              </div>
-            )}
+              )}
+            </div>
+          )
+        ))}
+      </div>
+
+      <form
+        onSubmit={e => { e.preventDefault(); handleSend() }}
+        className="flex-shrink-0 p-3"
+      >
+        <div className="flex flex-col gap-2 focus-within:[border-color:var(--accent)]" style={{ border: '1px solid var(--line-strong)', borderRadius: 4, background: 'var(--surface)', padding: 8 }}>
+          {files.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {files.map((f, i) => (
+                <div key={`${f.name}-${i}`} className="flex items-center gap-1" style={{ fontSize: 12.5, color: 'var(--ink-2)', border: '1px solid var(--line)', borderRadius: 2, padding: '2px 2px 2px 8px', maxWidth: '100%' }}>
+                  <span className="truncate" style={{ maxWidth: 180 }}>{f.name}</span>
+                  <button type="button" onClick={() => setFiles(fs => fs.filter((_, j) => j !== i))} className="btn-icon" style={{ width: 26, height: 26 }} aria-label={`Remove ${f.name}`}>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                  </button>
+                </div>
+              ))}
+              {files.length >= MAX_FILES && <span style={{ fontSize: 12, color: 'var(--muted)', alignSelf: 'center' }}>Up to {MAX_FILES} files per message</span>}
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <input ref={fileRef} type="file" accept=".pdf,image/*" multiple className="hidden" onChange={handleFileChange} />
+            <button type="button" onClick={() => fileRef.current?.click()} className="btn-icon" aria-label="Attach claim documents or photos" disabled={streaming || files.length >= MAX_FILES}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.5 3.5 0 0 1 5 5l-8.6 8.6a2 2 0 0 1-2.8-2.8l7.9-7.9" /></svg>
+            </button>
+            <label htmlFor="fraud-assistant-msg" className="sr-only">Describe the claim</label>
             <input
+              id="fraud-assistant-msg"
               type="text"
-              placeholder="Describe the claim or upload a document…"
+              placeholder="Describe the claim…"
               value={input}
               onChange={e => setInput(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleSend()}
-              style={textInputStyle}
               disabled={streaming}
+              className="flex-1 min-w-0 bg-transparent outline-none"
+              style={{ border: 0, font: 'inherit', fontSize: 14, color: 'var(--ink)', height: 40 }}
             />
-            <button onClick={handleSend} disabled={streaming} style={sendBtnStyle}>
-              {streaming ? '…' : 'Send'}
+            <button type="submit" className="btn-solid" disabled={streaming || (!input.trim() && !files.length)} style={{ height: 36, background: 'var(--ink)', color: 'var(--paper)' }}>
+              {streaming ? 'Reading…' : 'Send'}
             </button>
           </div>
-        </>
-      )}
+        </div>
+      </form>
     </div>
   )
 }
-
-const panelStyle = {
-  display: 'flex', flexDirection: 'column', height: '100%',
-  background: 'var(--card-hover)', overflow: 'hidden',
-}
-const headerStyle = {
-  display: 'flex', justifyContent: 'space-between', padding: '0.75rem 1rem',
-  fontSize: '0.85rem', color: 'var(--text-secondary)', cursor: 'pointer',
-  borderBottom: '1px solid var(--card-border)', userSelect: 'none',
-}
-const messagesStyle = {
-  flex: 1, overflowY: 'auto', padding: '0.75rem 1rem',
-  display: 'flex', flexDirection: 'column', gap: '0.5rem',
-}
-const hintStyle = {
-  fontSize: '0.8rem', color: 'var(--text-light)', fontStyle: 'italic', textAlign: 'center',
-}
-const userBubble = {
-  alignSelf: 'flex-end', maxWidth: '80%', padding: '0.5rem 0.75rem',
-  background: 'var(--gold)', color: '#0a1628', borderRadius: 8,
-  fontSize: '0.85rem', whiteSpace: 'pre-wrap',
-}
-const aiBubble = {
-  alignSelf: 'flex-start', maxWidth: '85%', padding: '0.5rem 0.75rem',
-  background: 'var(--card-bg)', color: 'var(--text-dark)', borderRadius: 8,
-  fontSize: '0.85rem', whiteSpace: 'pre-wrap', border: '1px solid var(--card-border)',
-}
-const inputRowStyle = {
-  display: 'flex', gap: 6, padding: '0.5rem 0.75rem',
-  borderTop: '1px solid var(--card-border)',
-}
-const iconBtnStyle = {
-  background: 'none', border: 'none', color: 'var(--text-secondary)',
-  fontSize: '1.1rem', cursor: 'pointer', padding: '0 0.25rem',
-}
-const textInputStyle = {
-  flex: 1, padding: '0.45rem 0.6rem', borderRadius: 6, fontSize: '0.85rem',
-  background: 'var(--input-bg)', border: '1px solid var(--input-border)', color: 'var(--text-dark)',
-  outline: 'none',
-}
-const sendBtnStyle = {
-  padding: '0.45rem 1rem', borderRadius: 6, background: 'var(--gold)',
-  color: '#0a1628', fontWeight: 600, border: 'none', cursor: 'pointer', fontSize: '0.85rem',
-}
-const fileChipStyle = {
-  display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0,
-  padding: '0.25rem 0.5rem', borderRadius: 6, fontSize: '0.75rem',
-  background: 'var(--input-bg)', border: '1px solid var(--input-border)',
-  color: 'var(--text-dark)', maxWidth: 180,
-}
-const fileChipXStyle = {
-  background: 'none', border: 'none', color: 'var(--text-secondary)',
-  cursor: 'pointer', padding: 0, fontSize: '0.75rem', lineHeight: 1, flexShrink: 0,
-}
-
-

@@ -5,50 +5,19 @@ load_dotenv(find_dotenv())
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pathlib import Path
 import sqlite3
 import bcrypt
 from datetime import datetime, timezone
 
 from backend.core.lifespan import lifespan
-from backend.api import auth, chat, dashboard, fraud
+from backend.api import audit, auth, chat, dashboard, fraud, intake, knowledge
 from backend.db.database import init_db, seed_default_admin
 from backend.config import settings
 
 init_db()
 seed_default_admin(settings.default_password)
-
-def seed_demo_user():
-    demo_user = os.getenv("DEMO_USER", "demo")
-    demo_pass = settings.default_password
-    if not demo_pass:
-        return
-    db_path = "insurai_memory/insurai_sessions.db"
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                username TEXT PRIMARY KEY,
-                password_hash TEXT NOT NULL,
-                created_at TEXT
-            )
-        """)
-        existing = conn.execute("SELECT 1 FROM users WHERE username = ?", (demo_user,)).fetchone()
-        if not existing:
-            hashed = bcrypt.hashpw(demo_pass.encode(), bcrypt.gensalt()).decode()
-            conn.execute(
-                "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
-                (demo_user, hashed, datetime.now(timezone.utc).isoformat())
-            )
-            conn.commit()
-    except Exception as e:
-        print(f"Error seeding demo user: {e}")
-    finally:
-        conn.close()
-
-seed_demo_user()
 
 app = FastAPI(title="InsurAI Copilot API", lifespan=lifespan)
 
@@ -64,6 +33,9 @@ app.include_router(auth.router)
 app.include_router(chat.router)
 app.include_router(dashboard.router)
 app.include_router(fraud.router)
+app.include_router(knowledge.router)
+app.include_router(audit.router)
+app.include_router(intake.router)
 
 _DIST = Path(__file__).parent / "frontend" / "dist"
 if (_DIST / "assets").is_dir():
@@ -72,11 +44,27 @@ if (_DIST / "assets").is_dir():
 def _spa():
     dist_index = _DIST / "index.html"
     if dist_index.exists():
-        return FileResponse(str(dist_index))
+        # no-cache: always revalidate, so a new build is picked up on a normal reload
+        return FileResponse(str(dist_index), headers={"Cache-Control": "no-cache"})
     return {"status": "online", "message": "InsurAI Copilot API is running. Frontend is hosted on Cloudflare."}
 
-for _path in ["/", "/login", "/chat", "/dashboard", "/analytics"]:
+for _path in ["/", "/demo", "/login", "/chat", "/fraud", "/dashboard", "/analytics", "/knowledge", "/audit"]:
     app.add_api_route(_path, _spa, methods=["GET"])
+
+
+@app.get("/fraud/{thread_id}", include_in_schema=False)
+def _spa_fraud(thread_id: str):
+    """A claim's own page, so refreshing or sharing /fraud/<id> works."""
+    return _spa()
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+def _favicon():
+    """The browser-tab icon (built from frontend/public/favicon.svg)."""
+    icon = _DIST / "favicon.svg"
+    if icon.exists():
+        return FileResponse(str(icon), media_type="image/svg+xml", headers={"Cache-Control": "no-cache"})
+    return Response(status_code=404)
 
 @app.get("/health")
 async def health(): return {"status": "ok"}

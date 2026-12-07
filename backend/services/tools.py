@@ -5,14 +5,10 @@ from PIL.ExifTags import TAGS, GPSTAGS
 import base64
 from datetime import datetime
 
-from langchain_community.tools import WikipediaQueryRun, DuckDuckGoSearchRun
+from ddgs import DDGS
 from langchain_community.utilities import WikipediaAPIWrapper
 from langchain_core.tools import tool, Tool
 
-# ── Shared in-process file store ─────────────────────────────────────────────
-# The upload endpoint writes here; pdf_reader_tool reads from here.
-# Works fine for single-worker. If you ever run gunicorn with multiple workers,
-# swap this for a Redis-backed store.
 file_store: dict = {}
 
 
@@ -41,7 +37,9 @@ def pdf_reader_tool(file_key: str) -> str:
         return result[:8000]
 
     except Exception as e:
-        return f"Failed to read PDF: {str(e)}"
+        print(f"⚠️  PDF read failed: {e}")
+        return ("This PDF couldn't be read. It may be damaged or password-protected. "
+                "Ask for a clearer copy, or a photo of each page.")
 
 
 def analyze_photo_exif(image_data: str, file_name: str = "") -> dict:
@@ -122,17 +120,55 @@ def analyze_photo_exif(image_data: str, file_name: str = "") -> dict:
             "has_metadata": False,
             "integrity": "error",
             "flag": "warning",
-            "message": f"Could not read photo metadata: {str(e)}",
+            "message": "This photo's metadata couldn't be read. The file may be damaged or in an unusual format.",
             "details": {}
         }
 
 
+# ── Web search ───────────────────────────────────────────────────────────────
+# ddgs' default region "wt-wt" makes its Wikipedia engine call wt.wikipedia.org,
+# which doesn't exist (DNS error on the Space). Use an explicit region and
+# general web engines only.
+_SEARCH_REGION = "us-en"
+_SEARCH_BACKENDS = "duckduckgo, brave, bing"
+
+
+def _web_search(query: str) -> str:
+    q = query if "nigeria" in query.lower() else f"{query} Nigeria"
+    try:
+        results = DDGS().text(q, region=_SEARCH_REGION, backend=_SEARCH_BACKENDS, max_results=5)
+    except Exception as e:
+        print(f"⚠️  Web search failed: {e}")
+        return "Web search is unavailable right now. Answer from the market facts and the knowledge base."
+    if not results:
+        return "No web results found."
+    return "\n\n".join(
+        f"{r.get('title', '').strip()}\n{r.get('body', '').strip()}\nSource: {r.get('href', '')}"
+        for r in results
+    )
+
+
 search_tool = Tool(
     name="search",
-    func=DuckDuckGoSearchRun().run,
-    description="Search the web for information.",
+    func=_web_search,
+    description="Search the web for recent Nigerian insurance news or rules not covered by the market facts or the knowledge base.",
 )
 
-wiki_tool = WikipediaQueryRun(
-    api_wrapper=WikipediaAPIWrapper(top_k_results=5, doc_content_chars_max=100)
+
+# ── Wikipedia ────────────────────────────────────────────────────────────────
+_wiki = WikipediaAPIWrapper(lang="en", top_k_results=2, doc_content_chars_max=2000)
+
+
+def _wiki_lookup(query: str) -> str:
+    try:
+        return _wiki.run(query) or "No Wikipedia article found."
+    except Exception as e:
+        print(f"⚠️  Wikipedia lookup failed: {e}")
+        return "Wikipedia is unavailable right now. Answer without it."
+
+
+wiki_tool = Tool(
+    name="wikipedia",
+    func=_wiki_lookup,
+    description="Look up general background on a concept, organisation or term. Not for Nigerian rates or rules.",
 )

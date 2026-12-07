@@ -6,7 +6,6 @@ PyJWT
 bcrypt
 chromadb
 ddgs
-duckduckgo-search
 fastapi
 httpx
 joblib
@@ -48,3 +47,4 @@ boto3
 rank_bm25
 catboost
 pydantic-settings
+psycopg[binary]

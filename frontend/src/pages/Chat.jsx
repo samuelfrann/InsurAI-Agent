@@ -1,72 +1,57 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { useOutletContext } from 'react-router-dom'
+import { useOutletContext, useNavigate, useLocation } from 'react-router-dom'
 import { authFetch, getUser, newThreadId, logout, getToken } from '../lib/api'
-import { isFraudResult, parseFraudResult } from '../components/FraudCard'
 
 import MessageBubble from '../components/MessageBubble'
 import ChatInput from '../components/ChatInput'
+import { UserFacingError, httpError, friendlyMessage } from '../lib/errors'
 
 const BASE = import.meta.env.VITE_API_URL || ''
 
 function mkId() { return Date.now() + Math.random() }
 
-const WELCOME = {
-  id: 0,
-  role: 'ai',
-  content: 'Hello! I am your AI insurance assistant. How can I help you today?',
-  timestamp: new Date().toISOString(),
-}
-
 export default function Chat() {
   const username = getUser()
-  const { currentThreadId, setCurrentThreadId, fetchSessions, darkMode, setDarkMode } = useOutletContext()
+  const navigate = useNavigate()
+  const { currentThreadId, setCurrentThreadId, fetchSessions, sessions = [] } = useOutletContext()
 
-  const [messages, setMessages]       = useState([WELCOME])
-  const [isSending, setIsSending]     = useState(false)
-  const [status, setStatus]           = useState('Online · Ready to assist')
-  const [showSugg, setShowSugg]       = useState(true)
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [messages, setMessages] = useState([])
+  const [isSending, setIsSending] = useState(false)
+  const [loadState, setLoadState] = useState(null) // null | 'loading' | 'error'
+  const location = useLocation()
+  const [draft, setDraft] = useState('')
 
   const messagesEndRef = useRef(null)
   const skipLoadRef = useRef(null)
+  const handledKeyRef = useRef(null)
 
-  // Scroll to bottom
+  const current = sessions.find(s => s.thread_id === currentThreadId)
+  const title = current?.title || (messages.length ? 'Untitled conversation' : 'New conversation')
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages])
 
-  function startNewChat() {
-    setCurrentThreadId(null)
-    setMessages([{ ...WELCOME, id: mkId(), timestamp: new Date().toISOString() }])
-    setShowSugg(true)
-    setStatus('Online · Ready to assist')
-    setSidebarOpen(false)
-  }
-
-  const loadSession = useCallback(async (tid, title) => {
-    setShowSugg(false)
-    setSidebarOpen(false)
-    setMessages([{ id: mkId(), role: 'ai', content: `Loading "${title || 'chat'}"…`, timestamp: new Date().toISOString() }])
+  const loadSession = useCallback(async (tid) => {
+    setLoadState('loading')
+    setMessages([])
     try {
-      const res  = await authFetch(`/sessions/${tid}/history`)
+      const res = await authFetch(`/sessions/${tid}/history`)
       const data = await res.json()
-      if (!data.length) {
-        setMessages([{ id: mkId(), role: 'ai', content: 'No messages in this chat yet.', timestamp: new Date().toISOString() }])
-        return
-      }
-      setMessages(data.map((m, i) => ({
+      setMessages((Array.isArray(data) ? data : []).map((m, i) => ({
         id: i,
         role: m.role === 'user' ? 'user' : 'ai',
         content: m.content,
         timestamp: m.timestamp,
       })))
+      setLoadState(null)
     } catch {
-      setMessages([{ id: mkId(), role: 'ai', content: 'Could not load chat history.', timestamp: new Date().toISOString() }])
+      setLoadState('error')
     }
   }, [])
 
   useEffect(() => {
-     if (currentThreadId) {
+    if (currentThreadId) {
       if (skipLoadRef.current === currentThreadId) {
         skipLoadRef.current = null
         return
@@ -74,29 +59,42 @@ export default function Chat() {
       loadSession(currentThreadId)
       return
     }
-    setMessages([{ ...WELCOME, id: mkId(), timestamp: new Date().toISOString() }])
-    setShowSugg(true)
-    setStatus('Online · Ready to assist')
+    setMessages([])
+    setLoadState(null)
   }, [currentThreadId, loadSession])
 
-  async function sendMessageFixed(text, file) {
+  // Hand-off from the landing page or Knowledge base (declared after the reset
+  // effect above so an auto-sent message isn't cleared by it):
+  //   { draft }                 → prefill the composer
+  //   { autoSend, draft, file } → send straight away
+  useEffect(() => {
+    const st = location.state
+    if (!st || handledKeyRef.current === location.key) return
+    handledKeyRef.current = location.key
+    navigate(location.pathname, { replace: true, state: null })
+    if (st.autoSend) sendMessage(st.draft || '', st.files || st.file || null)
+    else if (st.draft) setDraft(st.draft)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key])
+
+  async function sendMessage(text, attached) {
+    // One file (landing page hand-off) or several (chat input)
+    const files = Array.isArray(attached) ? attached : attached ? [attached] : []
     if (isSending) return
     setIsSending(true)
-    setShowSugg(false)
 
-    const query = text || (file ? 'Please analyse this file.' : '')
-
+    const query = text || (files.length ? (files.length > 1 ? 'Please analyse these files.' : 'Please analyse this file.') : '')
     const userMsg = {
       id: mkId(),
       role: 'user',
-      content: file && !text ? `📎 ${file.name}` : text + (file ? ` 📎 ${file.name}` : ''),
+      content: files.length ? `${text ? `${text}\n\n` : ''}Attached: ${files.map(f => f.name).join(', ')}` : text,
       timestamp: new Date().toISOString(),
     }
-    setMessages(prev => [...prev, userMsg])
-
     const aiId = mkId()
-    setMessages(prev => [...prev, { id: aiId, role: 'ai', content: '', streaming: true, timestamp: new Date().toISOString() }])
-    setStatus('Thinking…')
+    const startedAt = Date.now()
+    setMessages(prev => [...prev, userMsg, { id: aiId, role: 'ai', content: '', streaming: true, steps: [], timestamp: new Date().toISOString() }])
+
+    const patchAi = (fn) => setMessages(prev => prev.map(m => (m.id === aiId ? fn(m) : m)))
 
     const activeThreadId = currentThreadId || newThreadId()
     if (!currentThreadId) {
@@ -107,30 +105,27 @@ export default function Chat() {
     const payload = {
       query,
       thread_id: activeThreadId,
-      ...(file ? { file_data: file.data, file_type: file.type, file_name: file.name } : {}),
+      ...(files.length ? { files: files.map(f => ({ file_data: f.data, file_type: f.type, file_name: f.name })) } : {}),
     }
 
     try {
-      const token = getToken()
-      const res   = await fetch(BASE + '/chat/stream', {
-        method:  'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      const res = await fetch(BASE + '/chat/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
         body: JSON.stringify(payload),
       })
 
       if (res.status === 401) { logout(); return }
-      if (!res.ok) throw new Error(`Server error ${res.status}`)
+      if (!res.ok) throw httpError(res.status)
 
-      const reader  = res.body.getReader()
+      const reader = res.body.getReader()
       const decoder = new TextDecoder()
-      let   buffer  = ''
-      let   accumulatedContent = ''
-      let   firstToken = false
+      let buffer = ''
+      let acc = ''
 
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split('\n')
         buffer = lines.pop()
@@ -139,187 +134,108 @@ export default function Chat() {
           if (!line.startsWith('data: ')) continue
           const raw = line.slice(6).trim()
           if (raw === '[DONE]') break
-
           let evt
           try { evt = JSON.parse(raw) } catch { continue }
 
-          if (evt.status) {
-            setStatus(evt.status + '…')
-          }
-
+          if (evt.status) patchAi(m => ({ ...m, steps: [...(m.steps || []), evt.status] }))
           if (evt.token) {
-            if (!firstToken) {
-              firstToken = true
-              accumulatedContent = ''
-              setStatus('Online · Ready to assist')
-            }
-            accumulatedContent += evt.token
-            setMessages(prev => prev.map(m =>
-              m.id === aiId ? { ...m, content: accumulatedContent } : m
-            ))
+            acc += evt.token
+            const snapshot = acc
+            patchAi(m => ({ ...m, content: snapshot }))
           }
-
-          if (evt.error) throw new Error(evt.error)
+          if (evt.error) throw new UserFacingError(evt.error)
         }
       }
 
-      setMessages(prev => prev.map(m =>
-        m.id === aiId ? { ...m, streaming: false } : m
-      ))
+      patchAi(m => ({ ...m, streaming: false, durationMs: Date.now() - startedAt }))
       fetchSessions()
-
     } catch (err) {
-      setMessages(prev => prev.map(m =>
-        m.id === aiId
-          ? { ...m, content: `Error: ${err.message.includes('fetch') ? 'Server unreachable. Is the API running?' : err.message}`, streaming: false }
-          : m
-      ))
+      patchAi(m => ({ ...m, content: friendlyMessage(err), streaming: false, isError: true }))
     } finally {
-      setStatus('Online · Ready to assist')
       setIsSending(false)
     }
   }
 
-  function triggerFraud() {
-    sendMessageFixed('I want to run a fraud detection assessment', null)
-  }
+  const empty = !messages.length && !loadState
+  const lastUpdated = current?.updated_at ? new Date(current.updated_at) : null
 
   return (
-    <div
-      className="flex h-screen overflow-hidden"
-      style={{ background: 'var(--cream)' }}
-    >
-      {/* Mobile overlay */}
-      {sidebarOpen && (
-        <div
-          className="fixed inset-0 z-40 md:hidden"
-          style={{ background: 'rgba(0,0,0,0.5)' }}
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-
-      {/* Chat panel */}
-      <div className="flex flex-col flex-1 min-w-0 h-full" style={{ background: 'var(--cream)' }}>
-
-        {/* Header */}
-        <div
-          className="flex items-center gap-3 px-5 py-3.5 flex-shrink-0"
-          style={{ background: 'var(--white)', borderBottom: '0.5px solid var(--cream-dark)' }}
-        >
-          {/* Hamburger (mobile) */}
-          <button
-            className="md:hidden w-8 h-8 flex items-center justify-center rounded-lg"
-            style={{ border: '0.5px solid var(--cream-dark)', background: 'var(--cream)', color: 'var(--text-mid)' }}
-            onClick={() => setSidebarOpen(v => !v)}
-          >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-              <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
-            </svg>
-          </button>
-
-          {/* AI avatar */}
-          <div
-            className="relative w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0"
-            style={{ background: 'var(--navy)' }}
-          >
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
-              <path d="M12 2L4 5.5V11c0 5 3.5 9.5 8 11 4.5-1.5 8-6 8-11V5.5L12 2z" fill="#c9a84c"/>
-              <text x="12" y="15.5" textAnchor="middle" fontSize="7" fontWeight="700" fontFamily="sans-serif" fill="#0a1628">AI</text>
-            </svg>
-            <span
-              className="absolute w-2.5 h-2.5 rounded-full"
-              style={{ background: '#2ecc71', border: '2px solid var(--white)', bottom: -1, right: -1 }}
-            />
-          </div>
-
-          <div>
-            <p className="text-sm font-medium" style={{ color: 'var(--text-dark)' }}>InsurAI Copilot</p>
-            <p className="text-xs" style={{ color: 'var(--text-light)' }}>{status}</p>
-          </div>
-
-          <div className="ml-auto flex gap-1.5">
-            {/* New chat */}
-            <button
-              onClick={startNewChat}
-              className="w-8 h-8 flex items-center justify-center rounded-lg transition-colors"
-              style={{ border: '0.5px solid var(--cream-dark)', background: 'var(--cream)', color: 'var(--text-mid)' }}
-              title="New chat"
-            >
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" />
-                <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" />
-              </svg>
-            </button>
-            {/* Theme */}
-            <button
-              onClick={() => setDarkMode(v => !v)}
-              className="w-8 h-8 flex items-center justify-center rounded-lg transition-colors"
-              style={{ border: '0.5px solid var(--cream-dark)', background: 'var(--cream)', color: 'var(--text-mid)' }}
-              title="Toggle theme"
-            >
-              {darkMode ? (
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                  <circle cx="12" cy="12" r="5" />
-                  <line x1="12" y1="1" x2="12" y2="3" /><line x1="12" y1="21" x2="12" y2="23" />
-                  <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" /><line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-                  <line x1="1" y1="12" x2="3" y2="12" /><line x1="21" y1="12" x2="23" y2="12" />
-                  <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" /><line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                  <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
-                </svg>
+    <div className="flex flex-col h-full">
+      {/* ── Page header ── */}
+      <section className="flex-shrink-0 px-4 md:px-10 pt-6 md:pt-8 pb-5 md:pb-6" style={{ borderBottom: '1px solid var(--line)' }}>
+        <div className="max-w-[1100px] mx-auto flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-col gap-2 min-w-0">
+            <div className="eyebrow flex flex-wrap items-center gap-3">
+              <span>Agent</span>
+              {isSending && (
+                <span
+                  className="inline-flex items-center"
+                  style={{ height: 24, padding: '0 10px', border: '1px solid var(--accent)', color: 'var(--accent)', borderRadius: 2, letterSpacing: '0.06em' }}
+                >
+                  Working
+                </span>
               )}
-            </button>
+            </div>
+            <h1 className="serif truncate" style={{ margin: 0, fontSize: 'clamp(26px, 3.2vw, 36px)', fontWeight: 500, lineHeight: 1.12, letterSpacing: '-0.015em' }}>
+              {title}
+            </h1>
+            <span style={{ color: 'var(--muted)' }}>
+              {lastUpdated
+                ? `Last activity ${lastUpdated.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+                : 'Claims, policy wording, NAICOM guidance and document review'}
+            </span>
+          </div>
+          <div className="flex gap-2.5">
+            <button className="btn-outline" onClick={() => navigate('/fraud')}>Open fraud tool</button>
           </div>
         </div>
+      </section>
 
-        {/* Messages */}
-        <div
-          className="flex-1 overflow-y-auto px-5 py-5 flex flex-col gap-4"
-          style={{ scrollBehavior: 'smooth' }}
-        >
-          {/* Date divider */}
-          <div
-            className="flex items-center gap-2.5 text-xs"
-            style={{ color: 'var(--text-light)' }}
-          >
-            <div className="flex-1 h-px" style={{ background: 'var(--cream-dark)' }} />
-            Today · {new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}
-            <div className="flex-1 h-px" style={{ background: 'var(--cream-dark)' }} />
-          </div>
+      {/* ── Conversation ── */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 md:px-10">
+        <div className="max-w-[1100px] mx-auto">
+          <div className="max-w-[760px] flex flex-col gap-7 py-7">
+            {loadState === 'loading' && (
+              <p role="status" className="flex items-center gap-2.5" style={{ color: 'var(--muted)' }}>
+                <span className="step-pulse" aria-hidden="true" /> Loading conversation…
+              </p>
+            )}
+            {loadState === 'error' && (
+              <div className="flex flex-wrap items-center gap-3" style={{ color: 'var(--danger)' }}>
+                Could not load this conversation.
+                <button className="btn-outline" onClick={() => loadSession(currentThreadId)}>Try again</button>
+              </div>
+            )}
 
-          {messages.map(msg => (
-            <MessageBubble key={msg.id} message={msg} username={username} />
-          ))}
-          <div ref={messagesEndRef} />
-        </div>
+            {empty && (
+              <div className="flex flex-col gap-6 pt-2">
+                <div className="flex flex-col gap-2">
+                  <h2 className="serif" style={{ margin: 0, fontSize: 24, fontWeight: 500, lineHeight: 1.25 }}>
+                    What are we working on?
+                  </h2>
+                  <p style={{ margin: 0, color: 'var(--ink-2)', maxWidth: 600 }}>
+                    Ask a question, or attach a claim form, police report or photos. The agent searches
+                    the CIIN and NAICOM knowledge base, reads documents, and can run the fraud model.
+                  </p>
+                </div>
+              </div>
+            )}
 
-        {/* Suggestions */}
-        {showSugg && (
-          <div className="flex gap-2 px-5 pb-2 overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
-            {['How do I file a claim?', 'Policy coverage info', 'Documents needed'].map(s => (
-              <button
-                key={s}
-                onClick={() => sendMessageFixed(s, null)}
-                className="flex-shrink-0 px-3.5 py-2 rounded-full text-xs font-medium transition-all whitespace-nowrap"
-                style={{
-                  background: 'var(--white)',
-                  border: '0.5px solid var(--cream-dark)',
-                  color: 'var(--text-dark)',
-                }}
-              >
-                {s}
-              </button>
+            {messages.map((msg, i) => (
+              <MessageBubble key={msg.id} message={msg} username={username} isLast={i === messages.length - 1} />
             ))}
+            <div ref={messagesEndRef} />
           </div>
-        )}
+        </div>
+      </div>
 
-        {/* Input */}
-        <ChatInput
-          onSend={sendMessageFixed}
-          disabled={isSending}
-        />
+      {/* ── Composer ── */}
+      <div className="flex-shrink-0 px-4 md:px-10 pb-5 pt-3" style={{ background: 'var(--paper)' }}>
+        <div className="max-w-[1100px] mx-auto">
+          <div className="max-w-[760px]">
+            <ChatInput onSend={sendMessage} disabled={isSending} initialText={draft} />
+          </div>
+        </div>
       </div>
     </div>
   )
